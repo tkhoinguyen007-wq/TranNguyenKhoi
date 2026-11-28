@@ -9,7 +9,13 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from src.ai_service import DEFAULT_IMAGE_PROMPT, GeminiChatService, GeminiNotConfiguredError, ImageInput
+from src.ai_service import (
+    DEFAULT_IMAGE_PROMPT,
+    DocumentInput,
+    GeminiChatService,
+    GeminiNotConfiguredError,
+    ImageInput,
+)
 from src.bot import (
     DiscordGeminiBot,
     MAX_IMAGE_BYTES,
@@ -237,12 +243,56 @@ async def test_bot_collect_message_images_reads_message_and_reply() -> None:
         channel=SimpleNamespace(fetch_message=fetch_message),
     )
 
-    collected = await bot._collect_message_images(msg)
+    collected, text_blocks = await bot._collect_message_attachments(msg)
     assert len(collected) == 2
+    assert len(text_blocks) == 1
+    assert "ignore" in text_blocks[0]
     assert collected[0].mime_type == "image/png"
     assert base64.b64decode(collected[0].data_base64) == b"own-img"
     assert collected[1].mime_type == "image/jpeg"
     assert base64.b64decode(collected[1].data_base64) == b"ref-img"
+
+
+@pytest.mark.asyncio
+async def test_bot_collect_pdf_and_text_attachments_and_url_context() -> None:
+    fake_client = FakeGenAIClient()
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.5-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+    )
+    service = GeminiChatService(
+        api_key=None,
+        model=config.gemini_model,
+        thinking_level=config.thinking_level,
+        client=fake_client,
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=service)
+
+    msg = SimpleNamespace(
+        attachments=[
+            FakeAttachment(filename="guide.pdf", content_type="application/pdf", payload=b"%PDF-1.4"),
+            FakeAttachment(filename="notes.txt", content_type="text/plain", payload=b"Xin chao file"),
+        ],
+        reference=None,
+        channel=SimpleNamespace(),
+    )
+    media, text_blocks = await bot._collect_message_attachments(msg)
+    assert len(media) == 1
+    assert isinstance(media[0], DocumentInput)
+    assert media[0].block_type == "document"
+    assert media[0].mime_type == "application/pdf"
+    assert len(text_blocks) == 1
+    assert "Xin chao file" in text_blocks[0]
+
+    await service.ask("url:1", "Tom tat trang https://example.com/bai-viet giup minh")
+    call_kwargs = fake_client.aio.interactions.calls[0]
+    assert call_kwargs["tools"] == [{"type": "url_context"}]
 
 
 @pytest.mark.asyncio

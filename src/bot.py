@@ -13,7 +13,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from src.ai_service import GeminiChatService, GeminiNotConfiguredError, ImageInput
+from src.ai_service import (
+    DocumentInput,
+    GeminiChatService,
+    GeminiNotConfiguredError,
+    ImageInput,
+    MediaInput,
+)
 from src.config import BotConfig
 from src.knowledge import KnowledgeStore
 from src.utils import split_message
@@ -23,8 +29,28 @@ logger = logging.getLogger(__name__)
 
 STREAM_EDIT_INTERVAL_SECONDS = 0.8
 STREAM_TYPING_INDICATOR = " ..."
-MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB per image
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB per image/PDF
+MAX_TEXT_FILE_BYTES = 512 * 1024  # 512 KB per text/code file
+MAX_TEXT_FILE_CHARS = 40_000
 MAX_IMAGES_PER_MESSAGE = 4
+
+TEXT_FILE_EXTENSIONS = (
+    ".txt",
+    ".md",
+    ".csv",
+    ".json",
+    ".py",
+    ".js",
+    ".ts",
+    ".html",
+    ".css",
+    ".yaml",
+    ".yml",
+    ".log",
+    ".xml",
+    ".sql",
+    ".ini",
+)
 
 SUPPORTED_IMAGE_MIME_TYPES = {
     "image/png",
@@ -90,6 +116,22 @@ def resolve_image_mime_type(content_type: str | None, filename: str | None) -> s
     return None
 
 
+def is_pdf_attachment(content_type: str | None, filename: str | None) -> bool:
+    """Return True if an attachment is a PDF document."""
+    if content_type and content_type.split(";", 1)[0].strip().lower() == "application/pdf":
+        return True
+    return bool(filename and filename.lower().endswith(".pdf"))
+
+
+def is_text_attachment(content_type: str | None, filename: str | None) -> bool:
+    """Return True if an attachment is a supported plain-text/code/data file."""
+    if content_type:
+        base_type = content_type.split(";", 1)[0].strip().lower()
+        if base_type.startswith("text/") or base_type in ("application/json", "application/xml"):
+            return True
+    return bool(filename and filename.lower().endswith(TEXT_FILE_EXTENSIONS))
+
+
 def is_knowledge_manager(user: Any, config: BotConfig) -> bool:
     """Return True if ``user`` is an authorized username or holds the manager role."""
     username = (getattr(user, "name", "") or "").strip().lower()
@@ -120,6 +162,22 @@ def parse_dm_knowledge_command(text: str) -> tuple[str, str] | None:
         return ("remove", remove_match.group(1).strip())
 
     return None
+
+
+def is_pdf_attachment(content_type: str | None, filename: str | None) -> bool:
+    """Return True if an attachment is a PDF document."""
+    if content_type and content_type.split(";", 1)[0].strip().lower() == "application/pdf":
+        return True
+    return bool(filename and filename.lower().endswith(".pdf"))
+
+
+def is_text_attachment(content_type: str | None, filename: str | None) -> bool:
+    """Return True if an attachment is a supported plain-text/code/data file."""
+    if content_type:
+        base_type = content_type.split(";", 1)[0].strip().lower()
+        if base_type.startswith("text/") or base_type in ("application/json", "application/xml"):
+            return True
+    return bool(filename and filename.lower().endswith(TEXT_FILE_EXTENSIONS))
 
 
 def format_uptime(started_at: datetime, now: datetime | None = None) -> str:
@@ -289,43 +347,68 @@ class DiscordGeminiBot(commands.Bot):
 
         return "Lệnh kiến thức không hợp lệ."
 
-    async def _extract_images(
+    async def _extract_attachments(
         self,
         attachments: Sequence[discord.Attachment],
         *,
         limit: int = MAX_IMAGES_PER_MESSAGE,
-    ) -> list[ImageInput]:
-        """Download supported image attachments up to ``limit`` and ``MAX_IMAGE_BYTES``."""
-        images: list[ImageInput] = []
+    ) -> tuple[list[MediaInput], list[str]]:
+        """Download supported image, PDF, and text/code attachments."""
+        media: list[MediaInput] = []
+        text_blocks: list[str] = []
+
         for attachment in attachments:
-            if len(images) >= limit:
+            if len(media) + len(text_blocks) >= limit:
                 break
+
             mime_type = resolve_image_mime_type(attachment.content_type, attachment.filename)
-            if not mime_type:
+            is_pdf = is_pdf_attachment(attachment.content_type, attachment.filename)
+            is_text = is_text_attachment(attachment.content_type, attachment.filename)
+
+            if not mime_type and not is_pdf and not is_text:
                 continue
-            if attachment.size > MAX_IMAGE_BYTES:
+
+            max_size = MAX_TEXT_FILE_BYTES if is_text and not is_pdf and not mime_type else MAX_IMAGE_BYTES
+            if attachment.size > max_size:
                 logger.info(
-                    "Skipping oversized image attachment %s (%d bytes)",
+                    "Skipping oversized attachment %s (%d bytes)",
                     attachment.filename,
                     attachment.size,
                 )
                 continue
+
             try:
                 raw_bytes = await attachment.read()
             except Exception:
                 logger.warning("Failed to download attachment %s", attachment.filename, exc_info=True)
                 continue
-            if len(raw_bytes) > MAX_IMAGE_BYTES:
-                continue
-            images.append(ImageInput.from_bytes(raw_bytes, mime_type))
-        return images
 
-    async def _collect_message_images(self, message: discord.Message) -> list[ImageInput]:
-        """Collect images from the message itself and, if replying, the referenced message."""
-        images = await self._extract_images(message.attachments, limit=MAX_IMAGES_PER_MESSAGE)
-        remaining = MAX_IMAGES_PER_MESSAGE - len(images)
+            if len(raw_bytes) > max_size:
+                continue
+
+            if mime_type:
+                media.append(ImageInput.from_bytes(raw_bytes, mime_type))
+            elif is_pdf:
+                media.append(DocumentInput.from_bytes(raw_bytes, "application/pdf"))
+            else:
+                decoded = raw_bytes.decode("utf-8", errors="replace").strip()
+                if decoded:
+                    if len(decoded) > MAX_TEXT_FILE_CHARS:
+                        decoded = decoded[:MAX_TEXT_FILE_CHARS] + "\n... (đã cắt bớt do file quá dài)"
+                    text_blocks.append(f"[Nội dung file `{attachment.filename}`]:\n```\n{decoded}\n```")
+
+        return media, text_blocks
+
+    async def _collect_message_attachments(
+        self, message: discord.Message
+    ) -> tuple[list[MediaInput], list[str]]:
+        """Collect supported attachments from the message and, if replying, its parent."""
+        media, text_blocks = await self._extract_attachments(
+            message.attachments, limit=MAX_IMAGES_PER_MESSAGE
+        )
+        remaining = MAX_IMAGES_PER_MESSAGE - (len(media) + len(text_blocks))
         if remaining <= 0 or not message.reference or not message.reference.message_id:
-            return images
+            return media, text_blocks
 
         ref_message: discord.Message | None = None
         if isinstance(message.reference.resolved, discord.Message):
@@ -337,9 +420,13 @@ class DiscordGeminiBot(commands.Bot):
                 ref_message = None
 
         if ref_message and ref_message.attachments:
-            images.extend(await self._extract_images(ref_message.attachments, limit=remaining))
+            ref_media, ref_texts = await self._extract_attachments(
+                ref_message.attachments, limit=remaining
+            )
+            media.extend(ref_media)
+            text_blocks.extend(ref_texts)
 
-        return images
+        return media, text_blocks
 
     async def _stream_reply(
         self,
@@ -435,7 +522,11 @@ class DiscordGeminiBot(commands.Bot):
         if self.user is not None:
             prompt = strip_bot_mention(prompt, self.user.id)
 
-        images = await self._collect_message_images(message)
+        images, text_blocks = await self._collect_message_attachments(message)
+
+        if text_blocks:
+            files_section = "\n\n".join(text_blocks)
+            prompt = f"{prompt}\n\n{files_section}".strip() if prompt else files_section
 
         if not prompt and not images:
             return

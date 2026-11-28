@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 25.0
 DEFAULT_IMAGE_PROMPT = "Hãy xem và mô tả chi tiết hình ảnh này."
+DEFAULT_DOCUMENT_PROMPT = "Hãy đọc và tóm tắt nội dung tài liệu này."
+_URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -23,12 +26,31 @@ class ImageInput:
 
     data_base64: str
     mime_type: str
+    block_type: str = "image"
 
     @classmethod
     def from_bytes(cls, raw_bytes: bytes, mime_type: str) -> "ImageInput":
         """Encode raw image bytes to ASCII base64."""
         encoded = base64.b64encode(raw_bytes).decode("ascii")
-        return cls(data_base64=encoded, mime_type=mime_type)
+        return cls(data_base64=encoded, mime_type=mime_type, block_type="image")
+
+
+@dataclass(frozen=True)
+class DocumentInput:
+    """Base64-encoded document payload (e.g. PDF) for Gemini interactions."""
+
+    data_base64: str
+    mime_type: str = "application/pdf"
+    block_type: str = "document"
+
+    @classmethod
+    def from_bytes(cls, raw_bytes: bytes, mime_type: str = "application/pdf") -> "DocumentInput":
+        """Encode raw document bytes to ASCII base64."""
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return cls(data_base64=encoded, mime_type=mime_type, block_type="document")
+
+
+MediaInput = ImageInput | DocumentInput
 
 
 class GeminiNotConfiguredError(RuntimeError):
@@ -81,20 +103,22 @@ class GeminiChatService:
     def _build_input_payload(
         self,
         cleaned_prompt: str,
-        images: Sequence[ImageInput] | None = None,
+        images: Sequence[MediaInput] | None = None,
     ) -> str | list[dict[str, str]]:
         """Build either plain text or multimodal list input for Gemini."""
         if not images:
             return cleaned_prompt
 
-        prompt_text = cleaned_prompt or DEFAULT_IMAGE_PROMPT
+        has_document = any(item.block_type == "document" for item in images)
+        default_prompt = DEFAULT_DOCUMENT_PROMPT if has_document else DEFAULT_IMAGE_PROMPT
+        prompt_text = cleaned_prompt or default_prompt
         blocks: list[dict[str, str]] = [{"type": "text", "text": prompt_text}]
-        for image in images:
+        for item in images:
             blocks.append(
                 {
-                    "type": "image",
-                    "data": image.data_base64,
-                    "mime_type": image.mime_type,
+                    "type": item.block_type,
+                    "data": item.data_base64,
+                    "mime_type": item.mime_type,
                 }
             )
         return blocks
@@ -106,7 +130,7 @@ class GeminiChatService:
         *,
         model: str,
         thinking_level: str | None,
-        images: Sequence[ImageInput] | None = None,
+        images: Sequence[MediaInput] | None = None,
         stream: bool = False,
     ) -> dict[str, Any]:
         """Build keyword arguments for `aio.interactions.create`."""
@@ -120,6 +144,8 @@ class GeminiChatService:
             kwargs["system_instruction"] = full_instruction
         if thinking_level:
             kwargs["generation_config"] = {"thinking_level": thinking_level}
+        if _URL_PATTERN.search(cleaned_prompt):
+            kwargs["tools"] = [{"type": "url_context"}]
 
         previous_id = self._sessions.get(session_key)
         if previous_id:
@@ -149,9 +175,9 @@ class GeminiChatService:
         self,
         session_key: str,
         prompt: str,
-        images: Sequence[ImageInput] | None = None,
+        images: Sequence[MediaInput] | None = None,
     ) -> str:
-        """Send a prompt (optionally with images) to Gemini and save conversation state."""
+        """Send a prompt (optionally with images/documents) to Gemini and save state."""
         client = self._ensure_configured()
 
         cleaned_prompt = prompt.strip()
@@ -191,9 +217,9 @@ class GeminiChatService:
         self,
         session_key: str,
         prompt: str,
-        images: Sequence[ImageInput] | None = None,
+        images: Sequence[MediaInput] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream text deltas from Gemini (optionally with images) with fallback."""
+        """Stream text deltas from Gemini (optionally with images/documents) with fallback."""
         client = self._ensure_configured()
 
         cleaned_prompt = prompt.strip()
