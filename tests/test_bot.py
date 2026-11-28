@@ -22,6 +22,7 @@ from src.bot import (
     build_stream_preview,
     format_uptime,
     is_knowledge_manager,
+    is_named_knowledge_owner,
     make_session_key,
     parse_dm_knowledge_command,
     resolve_image_mime_type,
@@ -444,7 +445,9 @@ def test_is_knowledge_manager_role_and_username() -> None:
     dm_stranger = SimpleNamespace(name="stranger", display_name="Stranger")
 
     assert is_knowledge_manager(owner, config) is True
+    assert is_named_knowledge_owner(owner, config) is True
     assert is_knowledge_manager(manager_member, config) is True
+    assert is_named_knowledge_owner(manager_member, config) is False
     assert is_knowledge_manager(impersonator, config) is False
     assert is_knowledge_manager(dm_stranger, config) is False
 

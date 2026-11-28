@@ -132,11 +132,16 @@ def is_text_attachment(content_type: str | None, filename: str | None) -> bool:
     return bool(filename and filename.lower().endswith(TEXT_FILE_EXTENSIONS))
 
 
-def is_knowledge_manager(user: Any, config: BotConfig) -> bool:
-    """Return True if ``user`` is an authorized username or holds the manager role."""
+def is_named_knowledge_owner(user: Any, config: BotConfig) -> bool:
+    """Return True if ``user`` matches an explicit owner username (e.g. _ngkhoi.9999)."""
     username = (getattr(user, "name", "") or "").strip().lower()
     allowed_usernames = {name.strip().lower() for name in config.manager_usernames if name.strip()}
-    if username and username in allowed_usernames:
+    return bool(username and username in allowed_usernames)
+
+
+def is_knowledge_manager(user: Any, config: BotConfig) -> bool:
+    """Return True if ``user`` is an authorized username or holds the manager role."""
+    if is_named_knowledge_owner(user, config):
         return True
 
     target_role = config.manager_role_name.strip().lower()
@@ -505,6 +510,63 @@ class DiscordGeminiBot(commands.Bot):
             and not message.mention_everyone
             and self.user.mentioned_in(message)
         )
+
+        is_knowledge_channel = (
+            not is_dm
+            and self.config.knowledge_channel_id is not None
+            and message.channel.id == self.config.knowledge_channel_id
+        )
+        if is_knowledge_channel:
+            if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+                return
+            if not is_knowledge_manager(message.author, self.config):
+                await message.reply(self._permission_denied_message(), mention_author=False)
+                return
+            cleaned_text = message.content.strip()
+            if self.user is not None:
+                cleaned_text = strip_bot_mention(cleaned_text, self.user.id)
+            parsed_cmd = parse_dm_knowledge_command(cleaned_text)
+            if parsed_cmd is None:
+                if not cleaned_text:
+                    return
+                action, arg = ("add", cleaned_text)
+            else:
+                action, arg = parsed_cmd
+            reply_text = await self._execute_knowledge_command(
+                action, arg, author=str(message.author)
+            )
+            for index, chunk in enumerate(split_message(reply_text)):
+                if index == 0:
+                    await message.reply(chunk, mention_author=False)
+                else:
+                    await message.channel.send(chunk)
+            return
+
+        if (
+            not is_dm
+            and is_mentioned
+            and message.channel.id != self.config.ai_chat_channel_id
+            and is_named_knowledge_owner(message.author, self.config)
+        ):
+            cleaned_text = message.content.strip()
+            if self.user is not None:
+                cleaned_text = strip_bot_mention(cleaned_text, self.user.id)
+            parsed_cmd = parse_dm_knowledge_command(cleaned_text)
+            if parsed_cmd is None:
+                if not cleaned_text:
+                    return
+                action, arg = ("add", cleaned_text)
+            else:
+                action, arg = parsed_cmd
+            reply_text = await self._execute_knowledge_command(
+                action, arg, author=str(message.author)
+            )
+            for index, chunk in enumerate(split_message(reply_text)):
+                if index == 0:
+                    await message.reply(chunk, mention_author=False)
+                else:
+                    await message.channel.send(chunk)
+            return
 
         if not should_handle_ai_message(
             channel_id=message.channel.id,
