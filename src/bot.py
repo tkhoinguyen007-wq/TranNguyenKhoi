@@ -590,19 +590,6 @@ class DiscordGeminiBot(commands.Bot):
                 ),
                 inline=False,
             )
-            chat_channel_hint = (
-                f"<#{self.config.ai_chat_channel_id}>"
-                if self.config.ai_chat_channel_id is not None
-                else "kênh AI"
-            )
-            embed.add_field(
-                name="Trò chuyện & Xem ảnh với AI",
-                value=(
-                    f"Nhắn trực tiếp (hoặc gửi kèm ảnh / Reply ảnh cũ) tại {chat_channel_hint} — bot sẽ tự động trả lời mọi tin nhắn\n"
-                    "`/reset` — Xóa ngữ cảnh hội thoại hiện tại"
-                ),
-                inline=False,
-            )
             embed.add_field(
                 name=f"Dạy kiến thức (Role `{self.config.manager_role_name}` hoặc `_ngkhoi.9999`)",
                 value=(
