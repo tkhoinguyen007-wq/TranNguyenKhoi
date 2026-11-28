@@ -19,6 +19,7 @@ from src.bot import (
     make_session_key,
     parse_dm_knowledge_command,
     resolve_image_mime_type,
+    should_handle_ai_message,
     strip_bot_mention,
 )
 from src.config import BotConfig
@@ -437,6 +438,56 @@ async def test_bot_execute_knowledge_command(tmp_path) -> None:
     assert "Luật 1: Tôn trọng nhau" in list_msg
     del_msg = await bot._execute_knowledge_command("remove", "1", author="_ngkhoi.9999")
     assert "Đã xóa kiến thức" in del_msg
+
+
+def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
+    fixed_channel_id = 1573406966771097700
+    assert (
+        should_handle_ai_message(
+            channel_id=fixed_channel_id,
+            is_dm=False,
+            is_mentioned=False,
+            ai_chat_channel_id=fixed_channel_id,
+        )
+        is True
+    )
+    assert (
+        should_handle_ai_message(
+            channel_id=999999,
+            is_dm=False,
+            is_mentioned=True,
+            ai_chat_channel_id=fixed_channel_id,
+        )
+        is False
+    )
+    assert (
+        should_handle_ai_message(
+            channel_id=111111,
+            is_dm=True,
+            is_mentioned=False,
+            ai_chat_channel_id=fixed_channel_id,
+        )
+        is True
+    )
+
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.5-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        ai_chat_channel_id=fixed_channel_id,
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+    bot._register_commands()
+    command_names = {cmd.name for cmd in bot.tree.get_commands()}
+    assert "ask" not in command_names
+    assert {"ping", "info", "teach", "knowledge", "forget", "reset", "help"}.issubset(
+        command_names
+    )
 
 
 @pytest.mark.asyncio

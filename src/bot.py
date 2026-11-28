@@ -51,6 +51,21 @@ def make_session_key(channel_id: int, user_id: int) -> str:
     return f"{channel_id}:{user_id}"
 
 
+def should_handle_ai_message(
+    *,
+    channel_id: int,
+    is_dm: bool,
+    is_mentioned: bool,
+    ai_chat_channel_id: int | None,
+) -> bool:
+    """Return True when a message should trigger an AI reply."""
+    if is_dm:
+        return True
+    if ai_chat_channel_id is not None:
+        return channel_id == ai_chat_channel_id
+    return is_mentioned
+
+
 def strip_bot_mention(content: str, bot_user_id: int) -> str:
     """Remove direct bot mention tags from a Discord message."""
     pattern = rf"<@!?{bot_user_id}>"
@@ -181,6 +196,7 @@ class DiscordGeminiBot(commands.Bot):
             "ai_enabled": self.ai_service.is_configured,
             "model": self.config.gemini_model,
             "thinking_level": self.config.thinking_level or "default",
+            "ai_chat_channel_id": self.config.ai_chat_channel_id,
             "knowledge_count": len(self.knowledge_store.list_entries()),
         }
 
@@ -211,7 +227,7 @@ class DiscordGeminiBot(commands.Bot):
         )
         activity = discord.Activity(
             type=discord.ActivityType.listening,
-            name="/ask & @mention",
+            name="#chat-với-ai",
         )
         await self.change_presence(status=discord.Status.online, activity=activity)
 
@@ -403,8 +419,16 @@ class DiscordGeminiBot(commands.Bot):
             and self.user.mentioned_in(message)
         )
 
-        if not is_dm and not is_mentioned:
+        if not should_handle_ai_message(
+            channel_id=message.channel.id,
+            is_dm=is_dm,
+            is_mentioned=is_mentioned,
+            ai_chat_channel_id=self.config.ai_chat_channel_id,
+        ):
             await self.process_commands(message)
+            return
+
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
 
         prompt = message.content.strip()
@@ -414,10 +438,6 @@ class DiscordGeminiBot(commands.Bot):
         images = await self._collect_message_images(message)
 
         if not prompt and not images:
-            await message.reply(
-                "Chào bạn! Hãy nhắn câu hỏi (kèm ảnh nếu muốn) với `@mention` hoặc dùng lệnh `/ask` để trò chuyện với mình nhé.",
-                mention_author=False,
-            )
             return
 
         session_key = make_session_key(message.channel.id, message.author.id)
@@ -470,75 +490,18 @@ class DiscordGeminiBot(commands.Bot):
                 value=f"`{self.config.thinking_level or 'default'}`",
                 inline=True,
             )
+            if self.config.ai_chat_channel_id is not None:
+                embed.add_field(
+                    name="Kênh chat AI",
+                    value=f"<#{self.config.ai_chat_channel_id}>",
+                    inline=True,
+                )
             embed.add_field(
                 name="Kiến thức đã học",
                 value=f"{len(self.knowledge_store.list_entries())} mục",
                 inline=True,
             )
             await interaction.response.send_message(embed=embed)
-
-        @self.tree.command(name="ask", description="Hỏi Gemini AI (có thể đính kèm ảnh)")
-        @app_commands.describe(
-            prompt="Câu hỏi hoặc yêu cầu bạn muốn gửi cho AI",
-            image="Ảnh đính kèm để bot xem và phân tích (PNG/JPG/WEBP/GIF, tối đa 10 MB)",
-            private="Chỉ mình bạn nhìn thấy câu trả lời",
-        )
-        async def ask_command(
-            interaction: discord.Interaction,
-            prompt: str,
-            image: discord.Attachment | None = None,
-            private: bool = False,
-        ) -> None:
-            try:
-                await interaction.response.defer(ephemeral=private, thinking=True)
-            except discord.NotFound:
-                logger.warning("Interaction %s expired before defer()", interaction.id)
-                return
-
-            images: list[ImageInput] = []
-            if image is not None:
-                mime_type = resolve_image_mime_type(image.content_type, image.filename)
-                if not mime_type:
-                    await interaction.followup.send(
-                        "File đính kèm chưa phải ảnh hợp lệ. Hãy gửi file PNG, JPG, WEBP hoặc GIF nhé.",
-                        ephemeral=private,
-                    )
-                    return
-                if image.size > MAX_IMAGE_BYTES:
-                    await interaction.followup.send(
-                        "Ảnh vượt quá giới hạn 10 MB. Vui lòng chọn ảnh nhỏ hơn nhé.",
-                        ephemeral=private,
-                    )
-                    return
-                images = await self._extract_images([image], limit=1)
-                if not images:
-                    await interaction.followup.send(
-                        "Mình không tải được ảnh đính kèm, bạn thử gửi lại nhé.",
-                        ephemeral=private,
-                    )
-                    return
-
-            session_key = make_session_key(interaction.channel_id or 0, interaction.user.id)
-
-            try:
-                await self._stream_reply(
-                    session_key=session_key,
-                    prompt=prompt,
-                    images=images,
-                    send_initial=lambda text: interaction.followup.send(
-                        text, ephemeral=private, wait=True
-                    ),
-                    edit_message=lambda msg, text: msg.edit(content=text),
-                    send_extra=lambda text: interaction.followup.send(text, ephemeral=private),
-                )
-            except GeminiNotConfiguredError as exc:
-                await interaction.followup.send(str(exc), ephemeral=private)
-            except Exception:
-                logger.exception("Failed to handle /ask command")
-                await interaction.followup.send(
-                    "Xin lỗi, mình gặp lỗi khi gọi Gemini AI. Vui lòng thử lại sau.",
-                    ephemeral=private,
-                )
 
         @self.tree.command(
             name="teach",
@@ -627,12 +590,16 @@ class DiscordGeminiBot(commands.Bot):
                 ),
                 inline=False,
             )
+            chat_channel_hint = (
+                f"<#{self.config.ai_chat_channel_id}>"
+                if self.config.ai_chat_channel_id is not None
+                else "kênh AI"
+            )
             embed.add_field(
                 name="Trò chuyện & Xem ảnh với AI",
                 value=(
-                    "`/ask <câu hỏi> [image]` — Hỏi Gemini AI (có thể đính kèm ảnh & bật `private`)\n"
-                    "`/reset` — Xóa ngữ cảnh hội thoại hiện tại\n"
-                    "`@mention` (kèm ảnh hoặc Reply vào tin nhắn có ảnh) / **DM** — Chat liên tục nhiều lượt"
+                    f"Nhắn trực tiếp (hoặc gửi kèm ảnh / Reply ảnh cũ) tại {chat_channel_hint} — bot sẽ tự động trả lời mọi tin nhắn\n"
+                    "`/reset` — Xóa ngữ cảnh hội thoại hiện tại"
                 ),
                 inline=False,
             )
