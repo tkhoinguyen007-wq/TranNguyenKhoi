@@ -302,6 +302,10 @@ class DiscordGeminiBot(commands.Bot):
             f"hoặc là tài khoản **`{managers}`**."
         )
 
+    def _owner_only_message(self) -> str:
+        managers = ", ".join(self.config.manager_usernames) or "_ngkhoi.9999"
+        return f"Chỉ tài khoản **`{managers}`** mới có quyền sử dụng lệnh này."
+
     async def _execute_knowledge_command(
         self,
         action: str,
@@ -532,6 +536,9 @@ class DiscordGeminiBot(commands.Bot):
                 action, arg = ("add", cleaned_text)
             else:
                 action, arg = parsed_cmd
+            if action == "list" and not is_named_knowledge_owner(message.author, self.config):
+                await message.reply(self._owner_only_message(), mention_author=False)
+                return
             reply_text = await self._execute_knowledge_command(
                 action, arg, author=str(message.author)
             )
@@ -558,6 +565,9 @@ class DiscordGeminiBot(commands.Bot):
                 action, arg = ("add", cleaned_text)
             else:
                 action, arg = parsed_cmd
+            if action == "list" and not is_named_knowledge_owner(message.author, self.config):
+                await message.reply(self._owner_only_message(), mention_author=False)
+                return
             reply_text = await self._execute_knowledge_command(
                 action, arg, author=str(message.author)
             )
@@ -677,12 +687,12 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="knowledge",
-            description="Xem toàn bộ kiến thức bot đã học (chỉ Role Người quản lí hoặc _ngkhoi.9999)",
+            description="Xem toàn bộ kiến thức bot đã học (chỉ _ngkhoi.9999)",
         )
         async def knowledge_command(interaction: discord.Interaction) -> None:
-            if not is_knowledge_manager(interaction.user, self.config):
+            if not is_named_knowledge_owner(interaction.user, self.config):
                 await interaction.response.send_message(
-                    self._permission_denied_message(), ephemeral=True
+                    self._owner_only_message(), ephemeral=True
                 )
                 return
 
@@ -747,7 +757,7 @@ class DiscordGeminiBot(commands.Bot):
                 name=f"Dạy kiến thức (Role `{self.config.manager_role_name}` hoặc `_ngkhoi.9999`)",
                 value=(
                     "`/teach <nội dung>` — Dạy kiến thức mới cho bot\n"
-                    "`/knowledge` — Xem các kiến thức bot đang nhớ\n"
+                    "`/knowledge` — Xem các kiến thức bot đang nhớ (chỉ `_ngkhoi.9999`)\n"
                     "`/forget <id | all>` — Xóa kiến thức theo ID hoặc xóa hết"
                 ),
                 inline=False,
