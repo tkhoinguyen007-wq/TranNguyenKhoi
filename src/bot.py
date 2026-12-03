@@ -712,7 +712,7 @@ class DiscordGeminiBot(commands.Bot):
             embed.add_field(name="Uptime", value=format_uptime(self.started_at), inline=True)
             embed.add_field(name="Số server", value=str(len(self.guilds)), inline=True)
             embed.add_field(name="Gemini AI", value=ai_status, inline=True)
-            embed.add_field(name="Model", value=f"`{self.config.gemini_model}`", inline=True)
+            embed.add_field(name="Model", value="`Gemini 4 Hydrogen`", inline=True)
             embed.add_field(
                 name="Thinking",
                 value=f"`{self.config.thinking_level or 'default'}`",
