@@ -420,6 +420,14 @@ async def test_knowledge_store_persists_and_injects_into_gemini(tmp_path) -> Non
     assert await reloaded.clear() == 1
     assert reloaded.build_prompt_section() == ""
 
+    url_store = KnowledgeStore(
+        file_path=tmp_path / "url_knowledge.json",
+        gist_id="https://gist.github.com/tkhoinguyen007-wq/abc123def456/",
+        github_token="ghp_testtoken",
+    )
+    assert url_store.gist_id == "abc123def456"
+    assert url_store.cloud_backup_enabled is True
+
 
 def test_is_knowledge_manager_role_and_username() -> None:
     config = BotConfig(

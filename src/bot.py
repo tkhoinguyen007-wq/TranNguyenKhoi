@@ -303,6 +303,7 @@ class DiscordGeminiBot(commands.Bot):
             "thinking_level": self.config.thinking_level or "default",
             "ai_chat_channel_id": self.config.ai_chat_channel_id,
             "knowledge_count": len(self.knowledge_store.list_entries()),
+            "cloud_backup": self.knowledge_store.cloud_backup_enabled,
         }
 
     async def setup_hook(self) -> None:
@@ -727,6 +728,11 @@ class DiscordGeminiBot(commands.Bot):
             embed.add_field(
                 name="Kiến thức đã học",
                 value=f"{len(self.knowledge_store.list_entries())} mục",
+                inline=True,
+            )
+            embed.add_field(
+                name="Sao lưu Cloud",
+                value="Đã bật (Gist)" if self.knowledge_store.cloud_backup_enabled else "Tắt (lưu tạm)",
                 inline=True,
             )
             await interaction.response.send_message(embed=embed)

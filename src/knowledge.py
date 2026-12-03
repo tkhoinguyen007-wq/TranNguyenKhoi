@@ -38,7 +38,8 @@ class KnowledgeStore:
         github_token: str | None = None,
     ) -> None:
         self.file_path = Path(file_path)
-        self.gist_id = gist_id.strip() if gist_id else None
+        raw_gist = gist_id.strip().rstrip("/") if gist_id else ""
+        self.gist_id = raw_gist.split("/")[-1] if raw_gist else None
         self.github_token = github_token.strip() if github_token else None
         self._entries: list[KnowledgeEntry] = []
         self._next_id = 1
