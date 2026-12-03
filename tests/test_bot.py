@@ -20,9 +20,11 @@ from src.bot import (
     DiscordGeminiBot,
     MAX_IMAGE_BYTES,
     build_stream_preview,
+    extract_message_knowledge_text,
     format_uptime,
     is_knowledge_manager,
     is_named_knowledge_owner,
+    is_trusted_knowledge_bot,
     make_session_key,
     parse_dm_knowledge_command,
     resolve_image_mime_type,
@@ -450,6 +452,37 @@ def test_is_knowledge_manager_role_and_username() -> None:
     assert is_named_knowledge_owner(manager_member, config) is False
     assert is_knowledge_manager(impersonator, config) is False
     assert is_knowledge_manager(dm_stranger, config) is False
+
+    trusted_bot = SimpleNamespace(
+        id=999888, name="STAFF BOT", discriminator="3766", bot=True
+    )
+    other_bot = SimpleNamespace(
+        id=111222, name="AI STAFF", discriminator="0431", bot=True
+    )
+    human_fake = SimpleNamespace(
+        id=333444, name="STAFF BOT", discriminator="3766", bot=False
+    )
+    assert is_trusted_knowledge_bot(trusted_bot, config) is True
+    assert is_trusted_knowledge_bot(other_bot, config) is False
+    assert is_trusted_knowledge_bot(human_fake, config) is False
+
+
+def test_extract_message_knowledge_text_reads_content_and_embeds() -> None:
+    msg = SimpleNamespace(
+        content="Thông báo mới:",
+        embeds=[
+            SimpleNamespace(
+                title="Lịch sự kiện",
+                description="Bắt đầu lúc 20:00",
+                fields=[SimpleNamespace(name="Địa điểm", value="Sảnh chính")],
+            )
+        ],
+    )
+    extracted = extract_message_knowledge_text(msg)
+    assert "Thông báo mới:" in extracted
+    assert "Lịch sự kiện" in extracted
+    assert "Bắt đầu lúc 20:00" in extracted
+    assert "Địa điểm: Sảnh chính" in extracted
 
 
 def test_parse_dm_knowledge_command() -> None:

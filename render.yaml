@@ -27,3 +27,5 @@ services:
         value: Người quản lí
       - key: KNOWLEDGE_MANAGER_USERNAMES
         value: _ngkhoi.9999
+      - key: TRUSTED_KNOWLEDGE_BOTS
+        value: "STAFF BOT#3766"

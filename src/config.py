@@ -31,6 +31,7 @@ class BotConfig:
     knowledge_channel_id: int | None = 1572937441453539338
     manager_role_name: str = "Người quản lí"
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
+    trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766",)
     knowledge_file: Path = Path("data/knowledge.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
@@ -90,6 +91,10 @@ class BotConfig:
         manager_usernames = tuple(
             name.strip().lower() for name in raw_managers.split(",") if name.strip()
         )
+        raw_trusted_bots = os.getenv("TRUSTED_KNOWLEDGE_BOTS", "STAFF BOT#3766").strip()
+        trusted_knowledge_bots = tuple(
+            bot.strip().lower() for bot in raw_trusted_bots.split(",") if bot.strip()
+        )
 
         knowledge_file = Path(
             os.getenv("KNOWLEDGE_FILE", "data/knowledge.json").strip() or "data/knowledge.json"
@@ -110,6 +115,7 @@ class BotConfig:
             knowledge_channel_id=knowledge_channel_id,
             manager_role_name=manager_role_name,
             manager_usernames=manager_usernames,
+            trusted_knowledge_bots=trusted_knowledge_bots,
             knowledge_file=knowledge_file,
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,

@@ -149,6 +149,48 @@ def is_knowledge_manager(user: Any, config: BotConfig) -> bool:
     return any((getattr(role, "name", "") or "").strip().lower() == target_role for role in roles)
 
 
+def is_trusted_knowledge_bot(user: Any, config: BotConfig) -> bool:
+    """Return True if ``user`` is a bot explicitly allowed to feed knowledge."""
+    if not getattr(user, "bot", False):
+        return False
+
+    allowed = {entry.strip().lower() for entry in config.trusted_knowledge_bots if entry.strip()}
+    if not allowed:
+        return False
+
+    user_id = str(getattr(user, "id", "") or "").strip().lower()
+    name = (getattr(user, "name", "") or "").strip().lower()
+    discriminator = (getattr(user, "discriminator", "") or "").strip().lower()
+    full_tag = f"{name}#{discriminator}" if discriminator and discriminator != "0" else name
+
+    return user_id in allowed or full_tag in allowed or name in allowed
+
+
+def extract_message_knowledge_text(message: Any) -> str:
+    """Extract plain text and embed content from a message for knowledge ingestion."""
+    parts: list[str] = []
+    content = (getattr(message, "content", None) or "").strip()
+    if content:
+        parts.append(content)
+
+    for embed in getattr(message, "embeds", None) or ():
+        title = (getattr(embed, "title", None) or "").strip()
+        description = (getattr(embed, "description", None) or "").strip()
+        if title:
+            parts.append(title)
+        if description:
+            parts.append(description)
+        for field in getattr(embed, "fields", None) or ():
+            fname = (getattr(field, "name", None) or "").strip()
+            fval = (getattr(field, "value", None) or "").strip()
+            if fname and fval:
+                parts.append(f"{fname}: {fval}")
+            elif fval:
+                parts.append(fval)
+
+    return "\n".join(parts).strip()
+
+
 def parse_dm_knowledge_command(text: str) -> tuple[str, str] | None:
     """Parse DM live-update knowledge commands; return None for regular AI chat."""
     cleaned = text.strip()
@@ -485,11 +527,34 @@ class DiscordGeminiBot(commands.Bot):
             await send_extra(extra_chunk)
 
     async def on_message(self, message: discord.Message) -> None:
-        """Handle DM live knowledge updates and multimodal Gemini AI chat."""
-        if message.author.bot:
+        """Handle trusted bot ingestion, DM live knowledge updates, and AI chat."""
+        if self.user is not None and message.author.id == self.user.id:
             return
 
         is_dm = isinstance(message.channel, discord.DMChannel)
+
+        if message.author.bot:
+            if (
+                not is_dm
+                and self.config.knowledge_channel_id is not None
+                and message.channel.id == self.config.knowledge_channel_id
+                and is_trusted_knowledge_bot(message.author, self.config)
+            ):
+                content = extract_message_knowledge_text(message)
+                if content:
+                    entry = await self.knowledge_store.add(
+                        content, author=str(message.author)
+                    )
+                    logger.info(
+                        "Auto-learned knowledge #%d from trusted bot %s",
+                        entry.id,
+                        message.author,
+                    )
+                    try:
+                        await message.add_reaction("✅")
+                    except (discord.Forbidden, discord.HTTPException):
+                        pass
+            return
 
         if is_dm:
             parsed_cmd = parse_dm_knowledge_command(message.content)
