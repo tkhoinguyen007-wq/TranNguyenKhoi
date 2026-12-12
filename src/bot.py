@@ -316,14 +316,20 @@ class DiscordGeminiBot(commands.Bot):
             self._register_commands()
             self._commands_registered = True
 
-        if self.config.guild_id is not None:
-            guild = discord.Object(id=self.config.guild_id)
-            self.tree.copy_global_to(guild=guild)
-            synced = await self.tree.sync(guild=guild)
-            logger.info("Synced %d slash commands to guild %s", len(synced), self.config.guild_id)
-        else:
-            synced = await self.tree.sync()
-            logger.info("Synced %d global slash commands", len(synced))
+        try:
+            if self.config.guild_id is not None:
+                guild = discord.Object(id=self.config.guild_id)
+                self.tree.copy_global_to(guild=guild)
+                synced = await self.tree.sync(guild=guild)
+                logger.info("Synced %d slash commands to guild %s", len(synced), self.config.guild_id)
+            else:
+                synced = await self.tree.sync()
+                logger.info("Synced %d global slash commands", len(synced))
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Slash command sync failed (status=%s); continuing bot startup",
+                getattr(exc, "status", None),
+            )
 
     async def on_ready(self) -> None:
         """Log connection status and set bot presence."""
