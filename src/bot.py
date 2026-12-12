@@ -287,6 +287,7 @@ class DiscordGeminiBot(commands.Bot):
             knowledge_provider=self.knowledge_store.build_prompt_section,
         )
         self._commands_registered = False
+        self._channel_backfilled = False
 
     def get_status(self) -> dict[str, Any]:
         """Return runtime status payload for the HTTP health-check endpoint."""
@@ -304,6 +305,7 @@ class DiscordGeminiBot(commands.Bot):
             "ai_chat_channel_id": self.config.ai_chat_channel_id,
             "knowledge_count": len(self.knowledge_store.list_entries()),
             "cloud_backup": self.knowledge_store.cloud_backup_enabled,
+            "cloud_backup_error": self.knowledge_store.last_cloud_error,
         }
 
     async def setup_hook(self) -> None:
@@ -336,6 +338,62 @@ class DiscordGeminiBot(commands.Bot):
             name="#chat-với-ai",
         )
         await self.change_presence(status=discord.Status.online, activity=activity)
+
+        if not self._channel_backfilled:
+            self._channel_backfilled = True
+            await self._backfill_knowledge_channel()
+
+    async def _backfill_knowledge_channel(self, limit: int = 100) -> int:
+        """Restore knowledge from #cap-nhat-kien-thuc-ai history when the store is empty."""
+        if self.config.knowledge_channel_id is None:
+            return 0
+        if self.knowledge_store.list_entries():
+            return 0
+
+        channel = self.get_channel(self.config.knowledge_channel_id)
+        if channel is None:
+            try:
+                channel = await self.fetch_channel(self.config.knowledge_channel_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                logger.warning("Could not access knowledge channel %s for backfill", self.config.knowledge_channel_id)
+                return 0
+
+        if not hasattr(channel, "history"):
+            return 0
+
+        seen: set[str] = set()
+        added = 0
+        try:
+            async for msg in channel.history(limit=limit, oldest_first=True):
+                if self.user is not None and msg.author.id == self.user.id:
+                    continue
+                if msg.type not in (discord.MessageType.default, discord.MessageType.reply):
+                    continue
+
+                content = ""
+                if msg.author.bot:
+                    if is_trusted_knowledge_bot(msg.author, self.config):
+                        content = extract_message_knowledge_text(msg)
+                elif is_knowledge_manager(msg.author, self.config):
+                    cleaned = (msg.content or "").strip()
+                    if self.user is not None:
+                        cleaned = strip_bot_mention(cleaned, self.user.id)
+                    parsed = parse_dm_knowledge_command(cleaned)
+                    if parsed is None:
+                        content = cleaned
+                    elif parsed[0] == "add":
+                        content = parsed[1]
+
+                if content and content not in seen:
+                    await self.knowledge_store.add(content, author=str(msg.author))
+                    seen.add(content)
+                    added += 1
+        except (discord.Forbidden, discord.HTTPException):
+            logger.warning("Failed to read history of knowledge channel %s", self.config.knowledge_channel_id, exc_info=True)
+
+        if added:
+            logger.info("Restored %d knowledge entries from channel %s", added, self.config.knowledge_channel_id)
+        return added
 
     def _permission_denied_message(self) -> str:
         managers = ", ".join(self.config.manager_usernames) or "_ngkhoi.9999"
@@ -730,9 +788,17 @@ class DiscordGeminiBot(commands.Bot):
                 value=f"{len(self.knowledge_store.list_entries())} mục",
                 inline=True,
             )
+            if self.knowledge_store.cloud_backup_enabled:
+                backup_status = (
+                    f"Lỗi Gist ({self.knowledge_store.last_cloud_error})"
+                    if self.knowledge_store.last_cloud_error
+                    else "Đã bật (Gist)"
+                )
+            else:
+                backup_status = "Tự đồng bộ kênh"
             embed.add_field(
                 name="Sao lưu Cloud",
-                value="Đã bật (Gist)" if self.knowledge_store.cloud_backup_enabled else "Tắt (lưu tạm)",
+                value=backup_status,
                 inline=True,
             )
             await interaction.response.send_message(embed=embed)

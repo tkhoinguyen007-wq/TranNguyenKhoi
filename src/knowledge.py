@@ -43,6 +43,7 @@ class KnowledgeStore:
         self.github_token = github_token.strip() if github_token else None
         self._entries: list[KnowledgeEntry] = []
         self._next_id = 1
+        self.last_cloud_error: str | None = None
         self.load()
 
     @property
@@ -114,10 +115,13 @@ class KnowledgeStore:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status != 200:
+                        self.last_cloud_error = f"HTTP {resp.status}"
                         logger.warning("GitHub Gist load returned HTTP %s", resp.status)
                         return
                     data = await resp.json()
-        except Exception:
+                    self.last_cloud_error = None
+        except Exception as exc:
+            self.last_cloud_error = type(exc).__name__
             logger.warning("Failed to pull knowledge backup from GitHub Gist", exc_info=True)
             return
 
@@ -160,8 +164,12 @@ class KnowledgeStore:
                     timeout=aiohttp.ClientTimeout(total=10),
                 ) as resp:
                     if resp.status >= 400:
+                        self.last_cloud_error = f"HTTP {resp.status}"
                         logger.warning("GitHub Gist save returned HTTP %s", resp.status)
-        except Exception:
+                    else:
+                        self.last_cloud_error = None
+        except Exception as exc:
+            self.last_cloud_error = type(exc).__name__
             logger.warning("Failed to push knowledge backup to GitHub Gist", exc_info=True)
 
     async def add(self, content: str, author: str) -> KnowledgeEntry:

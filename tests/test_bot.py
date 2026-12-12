@@ -585,6 +585,70 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
 
 
 @pytest.mark.asyncio
+async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> None:
+    import discord
+
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.5-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        knowledge_channel_id=1572937441453539338,
+        knowledge_file=tmp_path / "backfill.json",
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+
+    messages = [
+        SimpleNamespace(
+            author=SimpleNamespace(id=10, name="STAFF BOT", discriminator="3766", bot=True),
+            type=discord.MessageType.default,
+            content="KPI mỗi ngày là 50 điểm.",
+            embeds=[],
+        ),
+        SimpleNamespace(
+            author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
+            type=discord.MessageType.default,
+            content="dạy: Thứ 7 có sự kiện lúc 20h.",
+            embeds=[],
+        ),
+        SimpleNamespace(
+            author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
+            type=discord.MessageType.default,
+            content="xem kiến thức",
+            embeds=[],
+        ),
+        SimpleNamespace(
+            author=SimpleNamespace(id=12, name="stranger", bot=False, roles=[]),
+            type=discord.MessageType.default,
+            content="Tin nhắn không có quyền",
+            embeds=[],
+        ),
+    ]
+
+    class FakeChannel:
+        async def history(self, limit: int = 100, oldest_first: bool = True):
+            for m in messages:
+                yield m
+
+    bot.get_channel = lambda _cid: FakeChannel()  # type: ignore[method-assign]
+
+    restored = await bot._backfill_knowledge_channel()
+    assert restored == 2
+    entries = bot.knowledge_store.list_entries()
+    assert [e.content for e in entries] == [
+        "KPI mỗi ngày là 50 điểm.",
+        "Thứ 7 có sự kiện lúc 20h.",
+    ]
+
+    # Should not duplicate or overwrite when store already has entries
+    assert await bot._backfill_knowledge_channel() == 0
+
+
+@pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:
     app = create_health_app(lambda: {"status": "ok", "bot_ready": True, "guild_count": 2})
     async with TestClient(TestServer(app)) as client:
