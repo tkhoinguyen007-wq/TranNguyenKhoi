@@ -28,7 +28,6 @@ from src.bot import (
     is_named_knowledge_owner,
     is_trusted_knowledge_bot,
     make_session_key,
-    parse_countdown_command,
     parse_dm_knowledge_command,
     resolve_image_mime_type,
     should_handle_ai_message,
@@ -583,16 +582,9 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "teach", "knowledge", "forget", "reset", "help"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help"}.issubset(
         command_names
     )
-    assert parse_countdown_command("?dem 30") == 30
-    assert parse_countdown_command("?DEM 5") == 5
-    assert isinstance(parse_countdown_command("?dem"), str)
-    assert isinstance(parse_countdown_command("?dem 0"), str)
-    assert isinstance(parse_countdown_command("?dem 4000"), str)
-    assert isinstance(parse_countdown_command("?dem abc"), str)
-    assert parse_countdown_command("?demo 10") is None
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"
     assert format_countdown_seconds(0) == "⏰ Hết giờ !"
     assert countdown_step_interval(5) == 1
