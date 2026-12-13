@@ -71,6 +71,7 @@ EXTENSION_TO_MIME = {
 _DM_ADD_RE = re.compile(r"^(?:!teach|dạy:|nhớ:|cập nhật:)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _DM_LIST_RE = re.compile(r"^(?:!knowledge|xem kiến thức|kiến thức)$", re.IGNORECASE)
 _DM_REMOVE_RE = re.compile(r"^(?:!forget|quên:|xóa kiến thức)\s*(.*)$", re.IGNORECASE)
+_DEM_CMD_RE = re.compile(r"^\?dem(?:\s+(.*))?$", re.IGNORECASE)
 
 
 def make_session_key(channel_id: int, user_id: int) -> str:
@@ -226,6 +227,27 @@ def is_text_attachment(content_type: str | None, filename: str | None) -> bool:
         if base_type.startswith("text/") or base_type in ("application/json", "application/xml"):
             return True
     return bool(filename and filename.lower().endswith(TEXT_FILE_EXTENSIONS))
+
+
+def parse_countdown_command(text: str) -> int | str | None:
+    """Parse `?dem <seconds>`; returns int seconds, error message str, or None if not `?dem`."""
+    match = _DEM_CMD_RE.match(text.strip())
+    if not match:
+        return None
+
+    raw_arg = (match.group(1) or "").strip()
+    if not raw_arg:
+        return "Cú pháp: `?dem <số giây>` (từ 1 đến 3600 giây, ví dụ: `?dem 30`)."
+
+    try:
+        seconds = int(raw_arg)
+    except ValueError:
+        return "Thời gian phải là số nguyên tính theo giây (ví dụ: `?dem 30`)."
+
+    if seconds < 1 or seconds > 3600:
+        return "Vui lòng nhập thời gian từ **1** đến **3600** giây."
+
+    return seconds
 
 
 def format_countdown_seconds(remaining: int) -> str:
@@ -638,6 +660,14 @@ class DiscordGeminiBot(commands.Bot):
                         pass
             return
 
+        countdown = parse_countdown_command(message.content)
+        if countdown is not None:
+            if isinstance(countdown, str):
+                await message.reply(countdown, mention_author=False)
+                return
+            await self._run_countdown(message, countdown)
+            return
+
         if is_dm:
             parsed_cmd = parse_dm_knowledge_command(message.content)
             if parsed_cmd is not None:
@@ -770,6 +800,45 @@ class DiscordGeminiBot(commands.Bot):
                 mention_author=False,
             )
 
+    async def _run_countdown(self, message: discord.Message, seconds: int) -> None:
+        """Display a live countdown in seconds and announce when time is up."""
+        countdown_msg = await message.reply(
+            format_countdown_seconds(seconds), mention_author=False
+        )
+        end_at = time.monotonic() + seconds
+        last_displayed = seconds
+
+        while True:
+            remaining = int(round(end_at - time.monotonic()))
+            if remaining <= 0:
+                break
+
+            step = min(countdown_step_interval(remaining), remaining)
+            await asyncio.sleep(step)
+
+            remaining = max(0, int(round(end_at - time.monotonic())))
+            if remaining <= 0:
+                break
+
+            if remaining != last_displayed:
+                try:
+                    await countdown_msg.edit(content=format_countdown_seconds(remaining))
+                    last_displayed = remaining
+                except (discord.NotFound, discord.Forbidden):
+                    return
+                except discord.HTTPException:
+                    logger.warning("Skipped countdown edit due to Discord HTTP error")
+
+        try:
+            await countdown_msg.edit(content="⏰ Hết giờ !")
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            pass
+
+        try:
+            await message.channel.send(f"{message.author.mention} Hết giờ !")
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
     def _register_commands(self) -> None:
         """Attach slash commands to the bot's CommandTree."""
 
@@ -779,52 +848,6 @@ class DiscordGeminiBot(commands.Bot):
             await interaction.response.send_message(
                 f"Pong! Bot đang online — độ trễ **{latency_ms} ms**."
             )
-
-        @self.tree.command(name="time", description="Đếm ngược thời gian theo giây")
-        @app_commands.describe(thoi_gian="Thời gian đếm ngược tính theo giây (1 - 3600 giây)")
-        async def time_command(
-            interaction: discord.Interaction,
-            thoi_gian: app_commands.Range[int, 1, 3600],
-        ) -> None:
-            await interaction.response.send_message(format_countdown_seconds(thoi_gian))
-            message = await interaction.original_response()
-
-            end_at = time.monotonic() + thoi_gian
-            last_displayed = thoi_gian
-
-            while True:
-                remaining = int(round(end_at - time.monotonic()))
-                if remaining <= 0:
-                    break
-
-                step = min(countdown_step_interval(remaining), remaining)
-                await asyncio.sleep(step)
-
-                remaining = max(0, int(round(end_at - time.monotonic())))
-                if remaining <= 0:
-                    break
-
-                if remaining != last_displayed:
-                    try:
-                        await message.edit(content=format_countdown_seconds(remaining))
-                        last_displayed = remaining
-                    except (discord.NotFound, discord.Forbidden):
-                        return
-                    except discord.HTTPException:
-                        logger.warning("Skipped countdown edit due to Discord HTTP error")
-
-            try:
-                await message.edit(content="⏰ Hết giờ !")
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                pass
-
-            try:
-                if interaction.channel is not None:
-                    await interaction.channel.send(f"{interaction.user.mention} Hết giờ !")
-                else:
-                    await interaction.followup.send("Hết giờ !")
-            except (discord.Forbidden, discord.HTTPException):
-                pass
 
         @self.tree.command(name="info", description="Xem thông tin hoạt động và cấu hình của bot")
         async def info_command(interaction: discord.Interaction) -> None:
@@ -955,7 +978,7 @@ class DiscordGeminiBot(commands.Bot):
                 value=(
                     "`/ping` — Kiểm tra độ trễ\n"
                     "`/info` — Xem thông tin & uptime\n"
-                    "`/time <thoi_gian>` — Đếm ngược thời gian theo giây\n"
+                    "`?dem <số giây>` — Đếm ngược thời gian theo giây\n"
                     "`/help` — Xem hướng dẫn này"
                 ),
                 inline=False,
