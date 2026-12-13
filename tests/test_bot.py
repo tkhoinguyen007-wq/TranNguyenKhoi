@@ -20,7 +20,9 @@ from src.bot import (
     DiscordGeminiBot,
     MAX_IMAGE_BYTES,
     build_stream_preview,
+    countdown_step_interval,
     extract_message_knowledge_text,
+    format_countdown_seconds,
     format_uptime,
     is_knowledge_manager,
     is_named_knowledge_owner,
@@ -579,9 +581,14 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     bot._register_commands()
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
-    assert {"ping", "info", "teach", "knowledge", "forget", "reset", "help"}.issubset(
+    assert {"ping", "info", "time", "teach", "knowledge", "forget", "reset", "help"}.issubset(
         command_names
     )
+    assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"
+    assert format_countdown_seconds(0) == "⏰ Hết giờ !"
+    assert countdown_step_interval(5) == 1
+    assert countdown_step_interval(30) == 2
+    assert countdown_step_interval(120) == 5
 
 
 @pytest.mark.asyncio

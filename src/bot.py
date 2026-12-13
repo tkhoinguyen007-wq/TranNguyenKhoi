@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -225,6 +226,22 @@ def is_text_attachment(content_type: str | None, filename: str | None) -> bool:
         if base_type.startswith("text/") or base_type in ("application/json", "application/xml"):
             return True
     return bool(filename and filename.lower().endswith(TEXT_FILE_EXTENSIONS))
+
+
+def format_countdown_seconds(remaining: int) -> str:
+    """Format countdown display text in seconds."""
+    if remaining <= 0:
+        return "⏰ Hết giờ !"
+    return f"⏳ Đếm ngược: **{remaining} giây**"
+
+
+def countdown_step_interval(remaining: int) -> int:
+    """Choose an edit interval in seconds that stays smooth without hitting Discord rate limits."""
+    if remaining <= 10:
+        return 1
+    if remaining <= 60:
+        return 2
+    return 5
 
 
 def format_uptime(started_at: datetime, now: datetime | None = None) -> str:
@@ -763,6 +780,52 @@ class DiscordGeminiBot(commands.Bot):
                 f"Pong! Bot đang online — độ trễ **{latency_ms} ms**."
             )
 
+        @self.tree.command(name="time", description="Đếm ngược thời gian theo giây")
+        @app_commands.describe(thoi_gian="Thời gian đếm ngược tính theo giây (1 - 3600 giây)")
+        async def time_command(
+            interaction: discord.Interaction,
+            thoi_gian: app_commands.Range[int, 1, 3600],
+        ) -> None:
+            await interaction.response.send_message(format_countdown_seconds(thoi_gian))
+            message = await interaction.original_response()
+
+            end_at = time.monotonic() + thoi_gian
+            last_displayed = thoi_gian
+
+            while True:
+                remaining = int(round(end_at - time.monotonic()))
+                if remaining <= 0:
+                    break
+
+                step = min(countdown_step_interval(remaining), remaining)
+                await asyncio.sleep(step)
+
+                remaining = max(0, int(round(end_at - time.monotonic())))
+                if remaining <= 0:
+                    break
+
+                if remaining != last_displayed:
+                    try:
+                        await message.edit(content=format_countdown_seconds(remaining))
+                        last_displayed = remaining
+                    except (discord.NotFound, discord.Forbidden):
+                        return
+                    except discord.HTTPException:
+                        logger.warning("Skipped countdown edit due to Discord HTTP error")
+
+            try:
+                await message.edit(content="⏰ Hết giờ !")
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                pass
+
+            try:
+                if interaction.channel is not None:
+                    await interaction.channel.send(f"{interaction.user.mention} Hết giờ !")
+                else:
+                    await interaction.followup.send("Hết giờ !")
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+
         @self.tree.command(name="info", description="Xem thông tin hoạt động và cấu hình của bot")
         async def info_command(interaction: discord.Interaction) -> None:
             latency_ms = round(self.latency * 1000)
@@ -892,6 +955,7 @@ class DiscordGeminiBot(commands.Bot):
                 value=(
                     "`/ping` — Kiểm tra độ trễ\n"
                     "`/info` — Xem thông tin & uptime\n"
+                    "`/time <thoi_gian>` — Đếm ngược thời gian theo giây\n"
                     "`/help` — Xem hướng dẫn này"
                 ),
                 inline=False,
