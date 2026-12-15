@@ -1018,22 +1018,21 @@ class DiscordGeminiBot(commands.Bot):
         @self.tree.command(name="help", description="Xem danh sách lệnh và cách trò chuyện với bot")
         async def help_command(interaction: discord.Interaction) -> None:
             embed = discord.Embed(
-                title="Hướng dẫn sử dụng Bot",
+                title="BOT CHAT GAE AI 1.2",
                 description="Bot hỗ trợ **Slash Commands**, **xem ảnh**, **cập nhật kiến thức** và **chat trực tiếp với Gemini AI**.",
                 color=discord.Color.green(),
             )
             embed.add_field(
-                name="Lệnh cơ bản",
+                name="LỆNH SỬ DỤNG",
                 value=(
                     "`/ping` — Kiểm tra độ trễ\n"
                     "`/info` — Xem thông tin & uptime\n"
-                    "`/thi <thoi_gian>` — Đếm ngược thời gian theo giây\n"
                     "`/help` — Xem hướng dẫn này"
                 ),
                 inline=False,
             )
             embed.add_field(
-                name=f"Dạy kiến thức (Role `{self.config.manager_role_name}` hoặc `_ngkhoi.9999`)",
+                name=f"HUẤN LUYỆN AI CHAT (Role `{self.config.manager_role_name}` hoặc `_ngkhoi.9999`)",
                 value=(
                     "`/teach <nội dung>` — Dạy kiến thức mới cho bot\n"
                     "`/knowledge` — Xem các kiến thức bot đang nhớ (chỉ `_ngkhoi.9999`)\n"
