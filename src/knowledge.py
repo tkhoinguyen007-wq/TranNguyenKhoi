@@ -26,6 +26,7 @@ class KnowledgeEntry:
     content: str
     author: str
     created_at: str
+    key: str | None = None
 
 
 class KnowledgeStore:
@@ -65,6 +66,7 @@ class KnowledgeStore:
                     content=content,
                     author=str(item.get("author", "unknown")),
                     created_at=str(item.get("created_at", "")),
+                    key=str(item["key"]).strip() if item.get("key") else None,
                 )
             )
             if entry_id > max_id:
@@ -172,7 +174,7 @@ class KnowledgeStore:
             self.last_cloud_error = type(exc).__name__
             logger.warning("Failed to push knowledge backup to GitHub Gist", exc_info=True)
 
-    async def add(self, content: str, author: str) -> KnowledgeEntry:
+    async def add(self, content: str, author: str, *, key: str | None = None) -> KnowledgeEntry:
         """Add a new knowledge entry and persist it."""
         cleaned = content.strip()
         if not cleaned:
@@ -183,12 +185,38 @@ class KnowledgeStore:
             content=cleaned,
             author=author,
             created_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            key=key.strip() if key else None,
         )
         self._next_id += 1
         self._entries.append(entry)
         self._save_local()
         await self._save_cloud()
         return entry
+
+    async def upsert(self, key: str, content: str, author: str) -> tuple[KnowledgeEntry, bool]:
+        """Update an existing entry with ``key`` in place, or insert a new one."""
+        cleaned_key = key.strip()
+        cleaned_content = content.strip()
+        if not cleaned_key or not cleaned_content:
+            raise ValueError("Key và nội dung kiến thức không được để trống.")
+
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        for index, existing in enumerate(self._entries):
+            if existing.key == cleaned_key:
+                updated_entry = KnowledgeEntry(
+                    id=existing.id,
+                    content=cleaned_content,
+                    author=author,
+                    created_at=now_str,
+                    key=cleaned_key,
+                )
+                self._entries[index] = updated_entry
+                self._save_local()
+                await self._save_cloud()
+                return updated_entry, True
+
+        created_entry = await self.add(cleaned_content, author=author, key=cleaned_key)
+        return created_entry, False
 
     async def remove(self, entry_id: int) -> KnowledgeEntry | None:
         """Remove a knowledge entry by ID and persist the change."""
@@ -221,7 +249,8 @@ class KnowledgeStore:
 
         lines = [
             "[KIẾN THỨC BỔ SUNG TỪ NGƯỜI QUẢN LÝ]",
-            "Hãy luôn ghi nhớ và áp dụng chính xác các thông tin, quy định và kiến thức sau đây khi trả lời người dùng:",
+            "Hãy luôn ghi nhớ và áp dụng chính xác các thông tin, quy định và số liệu sau đây khi trả lời người dùng.",
+            "Nếu thành viên STAFF hỏi về số help trong tháng hoặc số help tích lũy (tổng số help từ khi tham gia đến hiện tại), hãy tra cứu đúng tên trong bảng số liệu mới nhất bên dưới và trả lời rõ ràng, chính xác:",
         ]
         for entry in self._entries:
             lines.append(f"- (#{entry.id}) {entry.content}")

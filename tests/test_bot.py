@@ -20,6 +20,7 @@ from src.bot import (
     DiscordGeminiBot,
     MAX_IMAGE_BYTES,
     build_stream_preview,
+    classify_staff_help_report,
     countdown_step_interval,
     extract_message_knowledge_text,
     format_countdown_seconds,
@@ -657,6 +658,62 @@ async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> No
 
     # Should not duplicate or overwrite when store already has entries
     assert await bot._backfill_knowledge_channel() == 0
+
+
+@pytest.mark.asyncio
+async def test_staff_bot_nightly_help_reports_upsert_monthly_and_cumulative(tmp_path) -> None:
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.5-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        knowledge_file=tmp_path / "staff_help.json",
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+    staff_bot_author = SimpleNamespace(
+        id=1572692030079893544, name="STAFF BOT", discriminator="3766", bot=True
+    )
+
+    day1_monthly = SimpleNamespace(
+        author=staff_bot_author,
+        content="# TỔNG KẾT HỖ TRỢ #\n**< Helper >**\nVo Tien: 27\n**UPDATE HỖ TRỢ 14/12/2026**",
+        embeds=[],
+    )
+    day2_monthly = SimpleNamespace(
+        author=staff_bot_author,
+        content="# TỔNG KẾT HỖ TRỢ #\n**< Helper >**\nVo Tien: 35\n**UPDATE HỖ TRỢ 15/12/2026**",
+        embeds=[],
+    )
+    cumulative_report = SimpleNamespace(
+        author=staff_bot_author,
+        content="Bảng số liệu help tích lũy:\nVo Tien: 410\nLuon Dung: 950",
+        embeds=[],
+    )
+
+    e1, u1 = await bot._ingest_trusted_bot_message(day1_monthly)
+    e2, u2 = await bot._ingest_trusted_bot_message(day2_monthly)
+    e3, u3 = await bot._ingest_trusted_bot_message(cumulative_report)
+
+    assert u1 is False
+    assert u2 is True
+    assert e2.id == e1.id
+    assert u3 is False
+
+    entries = bot.knowledge_store.list_entries()
+    assert len(entries) == 2
+    prompt_section = bot.knowledge_store.build_prompt_section()
+    assert "Vo Tien: 35" in prompt_section
+    assert "Vo Tien: 27" not in prompt_section
+    assert "Vo Tien: 410" in prompt_section
+
+    key_m, _ = classify_staff_help_report(day2_monthly.content)
+    key_c, _ = classify_staff_help_report(cumulative_report.content)
+    assert key_m == "staff_help_monthly"
+    assert key_c == "staff_help_cumulative"
 
 
 @pytest.mark.asyncio

@@ -192,6 +192,64 @@ def extract_message_knowledge_text(message: Any) -> str:
     return "\n".join(parts).strip()
 
 
+def classify_staff_help_report(content: str) -> tuple[str | None, str]:
+    """Classify nightly STAFF BOT help reports into stable upsert keys.
+
+    Returns ``(key, formatted_content)``. When ``key`` is non-None, newer nightly
+    reports overwrite the previous day's table instead of stacking stale copies.
+    """
+    cleaned = content.strip()
+    if not cleaned:
+        return (None, "")
+
+    lowered = cleaned.lower()
+    has_cumulative = any(
+        token in lowered
+        for token in (
+            "tích lũy",
+            "tích luỹ",
+            "tich luy",
+            "tổng số help",
+            "tổng help",
+            "tất cả",
+            "all time",
+            "toàn thời gian",
+        )
+    )
+    has_monthly = any(
+        token in lowered
+        for token in (
+            "tổng kết hỗ trợ",
+            "update hỗ trợ",
+            "help tháng",
+            "trong tháng",
+            "hỗ trợ tháng",
+        )
+    )
+    has_generic_help = any(token in lowered for token in ("số liệu help", "bảng help"))
+    has_staff_table = any(
+        marker in lowered for marker in ("<helper", "< helper", "<support", "< support", "<advisors", "< advisors")
+    )
+
+    if has_cumulative and has_monthly:
+        return (
+            "staff_help_combined",
+            f"[SỐ LIỆU HELP TRONG THÁNG & HELP TÍCH LŨY MỚI NHẤT]\n{cleaned}",
+        )
+    if has_cumulative:
+        return (
+            "staff_help_cumulative",
+            f"[SỐ LIỆU HELP TÍCH LŨY MỚI NHẤT (từ khi tham gia đến hiện tại)]\n{cleaned}",
+        )
+    if has_monthly or has_generic_help or (has_staff_table and ("help" in lowered or "hỗ trợ" in lowered)):
+        return (
+            "staff_help_monthly",
+            f"[SỐ LIỆU HELP TRONG THÁNG MỚI NHẤT]\n{cleaned}",
+        )
+
+    return (None, cleaned)
+
+
 def parse_dm_knowledge_command(text: str) -> tuple[str, str] | None:
     """Parse DM live-update knowledge commands; return None for regular AI chat."""
     cleaned = text.strip()
@@ -366,6 +424,23 @@ class DiscordGeminiBot(commands.Bot):
             self._channel_backfilled = True
             await self._backfill_knowledge_channel()
 
+    async def _ingest_trusted_bot_message(self, message: Any) -> tuple[Any, bool] | None:
+        """Ingest a message from a trusted bot, upserting nightly help tables in place."""
+        raw_content = extract_message_knowledge_text(message)
+        if not raw_content:
+            return None
+
+        report_key, formatted_content = classify_staff_help_report(raw_content)
+        author = str(message.author)
+        if report_key is not None:
+            entry, updated = await self.knowledge_store.upsert(
+                report_key, formatted_content, author=author
+            )
+            return entry, updated
+
+        entry = await self.knowledge_store.add(formatted_content, author=author)
+        return entry, False
+
     async def _backfill_knowledge_channel(self, limit: int = 100) -> int:
         """Restore knowledge from #cap-nhat-kien-thuc-ai history when the store is empty."""
         if self.config.knowledge_channel_id is None:
@@ -393,11 +468,15 @@ class DiscordGeminiBot(commands.Bot):
                 if msg.type not in (discord.MessageType.default, discord.MessageType.reply):
                     continue
 
-                content = ""
                 if msg.author.bot:
                     if is_trusted_knowledge_bot(msg.author, self.config):
-                        content = extract_message_knowledge_text(msg)
-                elif is_knowledge_manager(msg.author, self.config):
+                        ingested = await self._ingest_trusted_bot_message(msg)
+                        if ingested is not None and not ingested[1]:
+                            added += 1
+                    continue
+
+                content = ""
+                if is_knowledge_manager(msg.author, self.config):
                     cleaned = (msg.content or "").strip()
                     if self.user is not None:
                         cleaned = strip_bot_mention(cleaned, self.user.id)
@@ -615,15 +694,15 @@ class DiscordGeminiBot(commands.Bot):
                 and message.channel.id == self.config.knowledge_channel_id
                 and is_trusted_knowledge_bot(message.author, self.config)
             ):
-                content = extract_message_knowledge_text(message)
-                if content:
-                    entry = await self.knowledge_store.add(
-                        content, author=str(message.author)
-                    )
+                ingested = await self._ingest_trusted_bot_message(message)
+                if ingested is not None:
+                    entry, updated = ingested
                     logger.info(
-                        "Auto-learned knowledge #%d from trusted bot %s",
+                        "%s knowledge #%d from trusted bot %s (key=%s)",
+                        "Updated" if updated else "Auto-learned",
                         entry.id,
                         message.author,
+                        entry.key,
                     )
                     try:
                         await message.add_reaction("✅")
