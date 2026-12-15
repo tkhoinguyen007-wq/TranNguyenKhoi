@@ -717,6 +717,43 @@ async def test_staff_bot_nightly_help_reports_upsert_monthly_and_cumulative(tmp_
 
 
 @pytest.mark.asyncio
+async def test_teach_url_summarizes_via_url_context_and_saves_knowledge(tmp_path) -> None:
+    fake_client = FakeGenAIClient()
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.5-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        knowledge_file=tmp_path / "url_teach.json",
+    )
+    service = GeminiChatService(
+        api_key=None,
+        model=config.gemini_model,
+        thinking_level=config.thinking_level,
+        client=fake_client,
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=service)
+
+    reply = await bot._execute_knowledge_command(
+        "add",
+        "https://example.com/luat-server",
+        author="_ngkhoi.9999",
+    )
+    assert "Đã đọc link" in reply
+    assert fake_client.aio.interactions.calls[0]["tools"] == [{"type": "url_context"}]
+    assert fake_client.aio.interactions.calls[0]["store"] is False
+
+    entries = bot.knowledge_store.list_entries()
+    assert len(entries) == 1
+    assert "[Kiến thức từ link: https://example.com/luat-server]" in entries[0].content
+    assert "Reply #1:" in entries[0].content
+
+
+@pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:
     app = create_health_app(lambda: {"status": "ok", "bot_ready": True, "guild_count": 2})
     async with TestClient(TestServer(app)) as client:

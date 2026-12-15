@@ -19,6 +19,24 @@ DEFAULT_IMAGE_PROMPT = "Hãy xem và mô tả chi tiết hình ảnh này."
 DEFAULT_DOCUMENT_PROMPT = "Hãy đọc và tóm tắt nội dung tài liệu này."
 _URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 
+URL_KNOWLEDGE_SYSTEM_INSTRUCTION = (
+    "Bạn là công cụ trích xuất kiến thức cho bot Discord. "
+    "Hãy truy cập đường link người dùng cung cấp, đọc kỹ nội dung và cô đọng lại thành các gạch đầu dòng ngắn gọn, "
+    "rõ ràng bằng tiếng Việt để lưu vào bộ nhớ dài hạn. "
+    "Giữ chính xác mọi quy định, con số, mức phạt, lệnh, điều kiện và thông tin quan trọng; "
+    "bỏ qua menu, quảng cáo và câu chữ rườm rà. Cố gắng giữ bản tóm tắt súc tích (dưới 1500 ký tự nếu có thể)."
+)
+
+
+def contains_url(text: str) -> bool:
+    """Return True if ``text`` contains an http(s) URL."""
+    return bool(_URL_PATTERN.search(text))
+
+
+def extract_urls(text: str) -> list[str]:
+    """Return all http(s) URLs found in ``text``."""
+    return _URL_PATTERN.findall(text)
+
 
 @dataclass(frozen=True)
 class ImageInput:
@@ -268,6 +286,44 @@ class GeminiChatService:
                     exc,
                     candidates[idx + 1][0],
                 )
+
+    async def summarize_url_knowledge(self, raw_input: str) -> str:
+        """Read URL(s) in ``raw_input`` via url_context and return a compact knowledge summary."""
+        client = self._ensure_configured()
+        cleaned = raw_input.strip()
+        if not cleaned:
+            raise ValueError("Nội dung chứa link không được để trống.")
+
+        candidates = self._model_candidates()
+        for idx, (model_name, thinking) in enumerate(candidates):
+            kwargs: dict[str, Any] = {
+                "model": model_name,
+                "input": cleaned,
+                "system_instruction": URL_KNOWLEDGE_SYSTEM_INSTRUCTION,
+                "tools": [{"type": "url_context"}],
+                "store": False,
+                "timeout": self.request_timeout,
+            }
+            if thinking:
+                kwargs["generation_config"] = {"thinking_level": thinking}
+
+            try:
+                interaction = await client.aio.interactions.create(**kwargs)
+                output_text = (getattr(interaction, "output_text", None) or "").strip()
+                if output_text:
+                    return output_text
+                raise RuntimeError("Empty summary returned from Gemini url_context")
+            except Exception as exc:
+                if idx + 1 >= len(candidates):
+                    raise
+                logger.warning(
+                    "URL knowledge extraction failed on %s (%s); falling back to %s",
+                    model_name,
+                    exc,
+                    candidates[idx + 1][0],
+                )
+
+        raise RuntimeError("No Gemini model candidates available.")
 
     def reset_session(self, session_key: str) -> bool:
         """Clear saved conversation state for the given session key."""

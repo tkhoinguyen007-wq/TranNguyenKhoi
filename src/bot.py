@@ -20,6 +20,8 @@ from src.ai_service import (
     GeminiNotConfiguredError,
     ImageInput,
     MediaInput,
+    contains_url,
+    extract_urls,
 )
 from src.config import BotConfig
 from src.knowledge import KnowledgeStore
@@ -518,10 +520,33 @@ class DiscordGeminiBot(commands.Bot):
     ) -> str:
         """Run add/list/remove knowledge actions shared by slash commands and DM updates."""
         if action == "add":
-            if not arg.strip():
-                return "Hãy nhập nội dung kiến thức cần dạy cho bot (ví dụ: `dạy: Giờ mở cửa là 8h-22h`)."
-            entry = await self.knowledge_store.add(arg, author=author)
+            cleaned_arg = arg.strip()
+            if not cleaned_arg:
+                return "Hãy nhập nội dung kiến thức hoặc link cần dạy cho bot (ví dụ: `dạy: Giờ mở cửa là 8h-22h`)."
+
+            stored_content = cleaned_arg
+            learned_from_url = False
+            if contains_url(cleaned_arg) and self.ai_service.is_configured:
+                urls = extract_urls(cleaned_arg)
+                try:
+                    summary = await self.ai_service.summarize_url_knowledge(cleaned_arg)
+                    source_label = ", ".join(urls[:3])
+                    stored_content = f"[Kiến thức từ link: {source_label}]\n{summary}"
+                    learned_from_url = True
+                except Exception:
+                    logger.warning(
+                        "Failed to extract knowledge from URL(s) %s; saving raw text instead",
+                        urls,
+                        exc_info=True,
+                    )
+
+            entry = await self.knowledge_store.add(stored_content, author=author)
             total = len(self.knowledge_store.list_entries())
+            if learned_from_url:
+                return (
+                    f"Đã đọc link, cô đọng và lưu kiến thức **#{entry.id}** lên kho (tổng **{total}** mục):\n"
+                    f"{entry.content}"
+                )
             return (
                 f"Đã tiếp thu kiến thức **#{entry.id}** (tổng cộng đang nhớ **{total}** mục):\n"
                 f"> {entry.content}"
@@ -946,9 +971,11 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="teach",
-            description="Dạy kiến thức mới cho bot (chỉ Role Người quản lí hoặc _ngkhoi.9999)",
+            description="Dạy kiến thức mới hoặc link trang web cho bot (Role Người quản lí hoặc _ngkhoi.9999)",
         )
-        @app_commands.describe(content="Thông tin, quy định hoặc kiến thức bạn muốn bot ghi nhớ")
+        @app_commands.describe(
+            content="Thông tin, quy định hoặc link trang web công khai để bot tự đọc và ghi nhớ"
+        )
         async def teach_command(interaction: discord.Interaction, content: str) -> None:
             if not is_knowledge_manager(interaction.user, self.config):
                 await interaction.response.send_message(
