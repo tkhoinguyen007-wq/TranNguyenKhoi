@@ -21,8 +21,8 @@ _URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 
 URL_KNOWLEDGE_SYSTEM_INSTRUCTION = (
     "Bạn là công cụ trích xuất kiến thức cho bot Discord. "
-    "Hãy truy cập đường link người dùng cung cấp, đọc kỹ nội dung và cô đọng lại thành các gạch đầu dòng ngắn gọn, "
-    "rõ ràng bằng tiếng Việt để lưu vào bộ nhớ dài hạn. "
+    "Hãy đọc kỹ toàn bộ nguồn người dùng cung cấp (link web, file PDF, hình ảnh hoặc file văn bản) "
+    "và cô đọng lại thành các gạch đầu dòng ngắn gọn, rõ ràng bằng tiếng Việt để lưu vào bộ nhớ dài hạn. "
     "Giữ chính xác mọi quy định, con số, mức phạt, lệnh, điều kiện và thông tin quan trọng; "
     "bỏ qua menu, quảng cáo và câu chữ rườm rà. Cố gắng giữ bản tóm tắt súc tích (dưới 1500 ký tự nếu có thể)."
 )
@@ -287,23 +287,35 @@ class GeminiChatService:
                     candidates[idx + 1][0],
                 )
 
-    async def summarize_url_knowledge(self, raw_input: str) -> str:
-        """Read URL(s) in ``raw_input`` via url_context and return a compact knowledge summary."""
+    async def summarize_knowledge_source(
+        self,
+        raw_input: str,
+        media: Sequence[MediaInput] | None = None,
+    ) -> str:
+        """Extract a compact knowledge summary from URLs, PDFs, images, or text files."""
         client = self._ensure_configured()
         cleaned = raw_input.strip()
-        if not cleaned:
-            raise ValueError("Nội dung chứa link không được để trống.")
+        if not cleaned and not media:
+            raise ValueError("Nguồn kiến thức không được để trống.")
+
+        prompt_for_model = (
+            cleaned
+            or "Hãy đọc toàn bộ tài liệu/hình ảnh đính kèm và trích xuất các kiến thức quan trọng."
+        )
+        input_payload = self._build_input_payload(prompt_for_model, images=media)
+        has_url = contains_url(cleaned)
 
         candidates = self._model_candidates()
         for idx, (model_name, thinking) in enumerate(candidates):
             kwargs: dict[str, Any] = {
                 "model": model_name,
-                "input": cleaned,
+                "input": input_payload,
                 "system_instruction": URL_KNOWLEDGE_SYSTEM_INSTRUCTION,
-                "tools": [{"type": "url_context"}],
                 "store": False,
                 "timeout": self.request_timeout,
             }
+            if has_url:
+                kwargs["tools"] = [{"type": "url_context"}]
             if thinking:
                 kwargs["generation_config"] = {"thinking_level": thinking}
 
@@ -312,18 +324,22 @@ class GeminiChatService:
                 output_text = (getattr(interaction, "output_text", None) or "").strip()
                 if output_text:
                     return output_text
-                raise RuntimeError("Empty summary returned from Gemini url_context")
+                raise RuntimeError("Empty summary returned from Gemini knowledge extraction")
             except Exception as exc:
                 if idx + 1 >= len(candidates):
                     raise
                 logger.warning(
-                    "URL knowledge extraction failed on %s (%s); falling back to %s",
+                    "Knowledge extraction failed on %s (%s); falling back to %s",
                     model_name,
                     exc,
                     candidates[idx + 1][0],
                 )
 
         raise RuntimeError("No Gemini model candidates available.")
+
+    async def summarize_url_knowledge(self, raw_input: str) -> str:
+        """Read URL(s) in ``raw_input`` via url_context and return a compact knowledge summary."""
+        return await self.summarize_knowledge_source(raw_input)
 
     def reset_session(self, session_key: str) -> bool:
         """Clear saved conversation state for the given session key."""

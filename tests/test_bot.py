@@ -752,6 +752,21 @@ async def test_teach_url_summarizes_via_url_context_and_saves_knowledge(tmp_path
     assert "[Kiến thức từ link: https://example.com/luat-server]" in entries[0].content
     assert "Reply #1:" in entries[0].content
 
+    pdf_doc = DocumentInput.from_bytes(b"%PDF-1.4 sample", "application/pdf")
+    pdf_reply = await bot._execute_knowledge_command(
+        "add",
+        "",
+        author="_ngkhoi.9999",
+        media=[pdf_doc],
+        source_names=["so_tay_staff.pdf"],
+    )
+    assert "Đã đọc tài liệu" in pdf_reply
+    assert len(bot.knowledge_store.list_entries()) == 2
+    assert "[Kiến thức từ nguồn: so_tay_staff.pdf]" in bot.knowledge_store.list_entries()[1].content
+    sent_pdf_input = fake_client.aio.interactions.calls[1]["input"]
+    assert isinstance(sent_pdf_input, list)
+    assert sent_pdf_input[1]["type"] == "document"
+
 
 @pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:

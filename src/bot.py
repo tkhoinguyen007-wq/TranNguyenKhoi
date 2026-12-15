@@ -517,34 +517,67 @@ class DiscordGeminiBot(commands.Bot):
         arg: str,
         *,
         author: str,
+        media: Sequence[MediaInput] | None = None,
+        text_blocks: Sequence[str] | None = None,
+        source_names: Sequence[str] | None = None,
     ) -> str:
         """Run add/list/remove knowledge actions shared by slash commands and DM updates."""
         if action == "add":
             cleaned_arg = arg.strip()
-            if not cleaned_arg:
-                return "Hãy nhập nội dung kiến thức hoặc link cần dạy cho bot (ví dụ: `dạy: Giờ mở cửa là 8h-22h`)."
+            has_media = bool(media)
+            has_text_files = bool(text_blocks)
+            if not cleaned_arg and not has_media and not has_text_files:
+                return "Hãy nhập nội dung kiến thức, link hoặc đính kèm file/ảnh cần dạy cho bot."
 
-            stored_content = cleaned_arg
-            learned_from_url = False
-            if contains_url(cleaned_arg) and self.ai_service.is_configured:
-                urls = extract_urls(cleaned_arg)
-                try:
-                    summary = await self.ai_service.summarize_url_knowledge(cleaned_arg)
-                    source_label = ", ".join(urls[:3])
-                    stored_content = f"[Kiến thức từ link: {source_label}]\n{summary}"
-                    learned_from_url = True
-                except Exception:
-                    logger.warning(
-                        "Failed to extract knowledge from URL(s) %s; saving raw text instead",
-                        urls,
-                        exc_info=True,
-                    )
+            combined_input = cleaned_arg
+            if has_text_files:
+                files_section = "\n\n".join(text_blocks or ())
+                combined_input = (
+                    f"{cleaned_arg}\n\n{files_section}".strip() if cleaned_arg else files_section
+                )
+
+            has_urls = contains_url(cleaned_arg)
+            needs_extraction = has_urls or has_media or has_text_files
+
+            stored_content = combined_input
+            extracted_ok = False
+            if needs_extraction:
+                if not self.ai_service.is_configured:
+                    if not cleaned_arg and not has_text_files:
+                        return "Chưa cấu hình GEMINI_API_KEY nên bot không thể đọc file/ảnh đính kèm."
+                else:
+                    sources: list[str] = []
+                    if source_names:
+                        sources.extend(source_names[:4])
+                    if has_urls:
+                        sources.extend(extract_urls(cleaned_arg)[:3])
+                    source_label = ", ".join(sources) if sources else "tài liệu đính kèm"
+                    try:
+                        summary = await self.ai_service.summarize_knowledge_source(
+                            combined_input, media=media
+                        )
+                        prefix = (
+                            f"[Kiến thức từ link: {source_label}]"
+                            if has_urls and not source_names
+                            else f"[Kiến thức từ nguồn: {source_label}]"
+                        )
+                        stored_content = f"{prefix}\n{summary}"
+                        extracted_ok = True
+                    except Exception:
+                        logger.warning(
+                            "Failed to extract knowledge from source (%s)",
+                            source_label,
+                            exc_info=True,
+                        )
+                        if not cleaned_arg and not has_text_files:
+                            return "Không thể trích xuất nội dung từ file/ảnh đính kèm. Vui lòng thử lại sau."
 
             entry = await self.knowledge_store.add(stored_content, author=author)
             total = len(self.knowledge_store.list_entries())
-            if learned_from_url:
+            if extracted_ok:
+                action_label = "Đã đọc link" if has_urls and not source_names else "Đã đọc tài liệu"
                 return (
-                    f"Đã đọc link, cô đọng và lưu kiến thức **#{entry.id}** lên kho (tổng **{total}** mục):\n"
+                    f"{action_label}, cô đọng và lưu kiến thức **#{entry.id}** lên kho (tổng **{total}** mục):\n"
                     f"{entry.content}"
                 )
             return (
@@ -743,8 +776,23 @@ class DiscordGeminiBot(commands.Bot):
                     return
 
                 action, arg = parsed_cmd
+                media, text_blocks = (
+                    await self._collect_message_attachments(message)
+                    if action == "add"
+                    else ([], [])
+                )
+                source_names = (
+                    [att.filename for att in message.attachments if att.filename]
+                    if action == "add"
+                    else []
+                )
                 reply_text = await self._execute_knowledge_command(
-                    action, arg, author=str(message.author)
+                    action,
+                    arg,
+                    author=str(message.author),
+                    media=media or None,
+                    text_blocks=text_blocks or None,
+                    source_names=source_names or None,
                 )
                 for index, chunk in enumerate(split_message(reply_text)):
                     if index == 0:
@@ -774,8 +822,10 @@ class DiscordGeminiBot(commands.Bot):
             if self.user is not None:
                 cleaned_text = strip_bot_mention(cleaned_text, self.user.id)
             parsed_cmd = parse_dm_knowledge_command(cleaned_text)
+            media, text_blocks = await self._collect_message_attachments(message)
+            source_names = [att.filename for att in message.attachments if att.filename]
             if parsed_cmd is None:
-                if not cleaned_text:
+                if not cleaned_text and not media and not text_blocks:
                     return
                 action, arg = ("add", cleaned_text)
             else:
@@ -784,7 +834,12 @@ class DiscordGeminiBot(commands.Bot):
                 await message.reply(self._owner_only_message(), mention_author=False)
                 return
             reply_text = await self._execute_knowledge_command(
-                action, arg, author=str(message.author)
+                action,
+                arg,
+                author=str(message.author),
+                media=media if action == "add" else None,
+                text_blocks=text_blocks if action == "add" else None,
+                source_names=source_names if action == "add" else None,
             )
             for index, chunk in enumerate(split_message(reply_text)):
                 if index == 0:
@@ -803,8 +858,10 @@ class DiscordGeminiBot(commands.Bot):
             if self.user is not None:
                 cleaned_text = strip_bot_mention(cleaned_text, self.user.id)
             parsed_cmd = parse_dm_knowledge_command(cleaned_text)
+            media, text_blocks = await self._collect_message_attachments(message)
+            source_names = [att.filename for att in message.attachments if att.filename]
             if parsed_cmd is None:
-                if not cleaned_text:
+                if not cleaned_text and not media and not text_blocks:
                     return
                 action, arg = ("add", cleaned_text)
             else:
@@ -813,7 +870,12 @@ class DiscordGeminiBot(commands.Bot):
                 await message.reply(self._owner_only_message(), mention_author=False)
                 return
             reply_text = await self._execute_knowledge_command(
-                action, arg, author=str(message.author)
+                action,
+                arg,
+                author=str(message.author),
+                media=media if action == "add" else None,
+                text_blocks=text_blocks if action == "add" else None,
+                source_names=source_names if action == "add" else None,
             )
             for index, chunk in enumerate(split_message(reply_text)):
                 if index == 0:
@@ -971,21 +1033,52 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="teach",
-            description="Dạy kiến thức mới hoặc link trang web cho bot (Role Người quản lí hoặc _ngkhoi.9999)",
+            description="Dạy kiến thức từ chữ, link web, file PDF/text hoặc ảnh (Role Người quản lí / _ngkhoi.9999)",
         )
         @app_commands.describe(
-            content="Thông tin, quy định hoặc link trang web công khai để bot tự đọc và ghi nhớ"
+            content="Nội dung kiến thức, ghi chú hoặc link trang web công khai (tùy chọn nếu có đính kèm file)",
+            file="File PDF, ảnh (PNG/JPG/WEBP/GIF) hoặc file chữ/CSV/JSON/code để bot đọc và ghi nhớ",
         )
-        async def teach_command(interaction: discord.Interaction, content: str) -> None:
+        async def teach_command(
+            interaction: discord.Interaction,
+            content: str = "",
+            file: discord.Attachment | None = None,
+        ) -> None:
             if not is_knowledge_manager(interaction.user, self.config):
                 await interaction.response.send_message(
                     self._permission_denied_message(), ephemeral=True
                 )
                 return
 
-            await interaction.response.defer(ephemeral=True)
+            if not content.strip() and file is None:
+                await interaction.response.send_message(
+                    "Hãy nhập nội dung/link hoặc đính kèm file/ảnh để dạy cho bot nhé.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+
+            media: list[MediaInput] = []
+            text_blocks: list[str] = []
+            source_names: list[str] = []
+            if file is not None:
+                media, text_blocks = await self._extract_attachments([file], limit=1)
+                if not media and not text_blocks:
+                    await interaction.followup.send(
+                        "File chưa được hỗ trợ hoặc vượt quá giới hạn dung lượng (ảnh/PDF tối đa 10 MB, file chữ/code tối đa 512 KB).",
+                        ephemeral=True,
+                    )
+                    return
+                source_names = [file.filename]
+
             result = await self._execute_knowledge_command(
-                "add", content, author=str(interaction.user)
+                "add",
+                content,
+                author=str(interaction.user),
+                media=media,
+                text_blocks=text_blocks,
+                source_names=source_names,
             )
             for chunk in split_message(result):
                 await interaction.followup.send(chunk, ephemeral=True)
