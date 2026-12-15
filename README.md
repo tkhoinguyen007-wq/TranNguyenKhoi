@@ -8,7 +8,7 @@ Bot Discord viết bằng **Python (`discord.py`)**, tích hợp **Gemini AI (`g
   - `/ping` — Kiểm tra trạng thái online và độ trễ (latency) của bot.
   - `/info` — Xem thông tin bot, thời gian uptime, số server và model AI đang dùng.
   - `/reset` — Xóa ngữ cảnh hội thoại AI của bạn trong kênh hiện tại để bắt đầu cuộc trò chuyện mới.
-  - `/teach <nội dung>`, `/knowledge`, `/forget <id | all>` — Dạy, xem hoặc xóa kiến thức của bot (chỉ người có Role **`Người quản lí`** hoặc tài khoản **`_ngkhoi.9999`**).
+  - `/teach <nội dung>`, `/knowledge`, `/forget <id>` — Dạy, xem hoặc xóa từng mục kiến thức của bot (chỉ người có Role **`Người quản lí`** hoặc tài khoản **`_ngkhoi.9999`**).
   - `/help` — Hướng dẫn sử dụng các lệnh.
 - **Chat AI tự động cố định tại kênh `#chat-với-ai` (`AI_CHAT_CHANNEL_ID`)**:
   - Bất kỳ ai nhắn tin, gửi ảnh (PNG/JPG/WEBP/GIF) hoặc Reply vào ảnh cũ trong kênh AI cố định đều được bot tự động trả lời ngay lập tức (không cần gõ lệnh hay `@mention`).

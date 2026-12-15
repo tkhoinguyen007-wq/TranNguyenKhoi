@@ -460,18 +460,11 @@ class DiscordGeminiBot(commands.Bot):
         if action == "remove":
             cleaned = arg.strip().lower()
             if not cleaned:
-                return "Hãy nhập số ID cần xóa (vd: `1`) hoặc `all` để xóa toàn bộ."
-            if cleaned in ("all", "tất cả"):
-                cleared = await self.knowledge_store.clear()
-                return (
-                    f"Đã xóa toàn bộ **{cleared}** kiến thức đã lưu."
-                    if cleared
-                    else "Kho kiến thức hiện đang trống."
-                )
+                return "Hãy nhập số ID cần xóa (vd: `1`)."
             try:
                 entry_id = int(cleaned.lstrip("#"))
             except ValueError:
-                return "ID không hợp lệ. Hãy nhập số thứ tự (vd: `1`) hoặc `all`."
+                return "ID không hợp lệ. Chỉ hỗ trợ xóa từng mục theo số ID (vd: `1`)."
 
             removed = await self.knowledge_store.remove(entry_id)
             if removed is None:
@@ -912,9 +905,9 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="forget",
-            description="Xóa kiến thức đã dạy cho bot (chỉ Role Người quản lí hoặc _ngkhoi.9999)",
+            description="Xóa một mục kiến thức theo số ID (chỉ Role Người quản lí hoặc _ngkhoi.9999)",
         )
-        @app_commands.describe(target="Số ID kiến thức cần xóa (vd: 1) hoặc 'all' để xóa hết")
+        @app_commands.describe(target="Số ID kiến thức cần xóa (vd: 1)")
         async def forget_command(interaction: discord.Interaction, target: str) -> None:
             if not is_knowledge_manager(interaction.user, self.config):
                 await interaction.response.send_message(
@@ -965,7 +958,7 @@ class DiscordGeminiBot(commands.Bot):
                 value=(
                     "`/teach <nội dung>` — Dạy kiến thức mới cho bot\n"
                     "`/knowledge` — Xem các kiến thức bot đang nhớ (chỉ `_ngkhoi.9999`)\n"
-                    "`/forget <id | all>` — Xóa kiến thức theo ID hoặc xóa hết"
+                    "`/forget <id>` — Xóa một mục kiến thức theo ID"
                 ),
                 inline=False,
             )

@@ -532,6 +532,9 @@ async def test_bot_execute_knowledge_command(tmp_path) -> None:
     assert "#1" in add_msg
     list_msg = await bot._execute_knowledge_command("list", "", author="_ngkhoi.9999")
     assert "Luật 1: Tôn trọng nhau" in list_msg
+    reject_all_msg = await bot._execute_knowledge_command("remove", "all", author="_ngkhoi.9999")
+    assert "ID không hợp lệ" in reject_all_msg
+    assert len(bot.knowledge_store.list_entries()) == 1
     del_msg = await bot._execute_knowledge_command("remove", "1", author="_ngkhoi.9999")
     assert "Đã xóa kiến thức" in del_msg
 
