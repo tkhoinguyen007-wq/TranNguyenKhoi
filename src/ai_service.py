@@ -81,9 +81,9 @@ class GeminiChatService:
     def __init__(
         self,
         api_key: str | None,
-        model: str = "gemini-3.5-flash-lite",
+        model: str = "gemini-4-helium",
         system_instruction: str = "",
-        thinking_level: str | None = "minimal",
+        thinking_level: str | None = "low",
         fallback_model: str | None = "gemini-3.5-flash-lite",
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         knowledge_provider: Callable[[], str] | None = None,
@@ -183,7 +183,12 @@ class GeminiChatService:
 
     def _model_candidates(self) -> list[tuple[str, str | None]]:
         """Return primary and optional fallback `(model, thinking_level)` pairs."""
-        candidates: list[tuple[str, str | None]] = [(self.model, self.thinking_level)]
+        primary_thinking = self.thinking_level
+        if primary_thinking == "minimal" and (
+            self.model.startswith("gemini-4") or self.model == "gemini-helium"
+        ):
+            primary_thinking = "low"
+        candidates: list[tuple[str, str | None]] = [(self.model, primary_thinking)]
         if self.fallback_model and self.fallback_model != self.model:
             fallback_thinking = "minimal" if "flash-lite" in self.fallback_model else "low"
             candidates.append((self.fallback_model, fallback_thinking))

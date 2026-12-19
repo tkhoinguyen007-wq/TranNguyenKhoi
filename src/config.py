@@ -44,11 +44,11 @@ class BotConfig:
         discord_token = os.getenv("DISCORD_TOKEN", "").strip()
         gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip() or None
         gemini_model = (
-            os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+            os.getenv("GEMINI_MODEL", "gemini-4-helium").strip() or "gemini-4-helium"
         )
         fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or None
 
-        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower()
+        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
         thinking_level = None if raw_thinking in ("", "none", "default") else raw_thinking
 
         system_instruction = (
