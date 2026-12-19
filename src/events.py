@@ -441,6 +441,25 @@ class EventStore:
         await self.save()
         return mission
 
+    async def manager_cancel_mission(
+        self,
+        mission_id: str,
+        reason: str,
+        now_ts: float | None = None,
+    ) -> ActiveMission | None:
+        """Cancel a pending-review mission directly by a manager with a reason."""
+        mission = self.find_mission_by_id(mission_id)
+        if mission is None or mission.status != "pending_review":
+            return None
+        removed = self.active_missions.pop(str(mission.user_id), None)
+        if removed is None:
+            return None
+        removed.reject_reason = reason.strip() or "Bị quản lí hủy nhiệm vụ"
+        current_ts = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
+        self.cooldowns[str(removed.user_id)] = current_ts + CANCEL_COOLDOWN_SECONDS
+        await self.save()
+        return removed
+
     async def cancel_mission(
         self,
         user_id: int,
@@ -548,7 +567,8 @@ def format_log_card(
         f"Điểm thi đua đang có : **{cur_str}**",
     ]
     if mission.reject_reason:
-        lines.append(f"Lý do không duyệt : {mission.reject_reason}")
+        reason_label = "Lý do hủy" if "hủy" in status_label.lower() else "Lý do không duyệt / bổ sung"
+        lines.append(f"{reason_label} : {mission.reject_reason}")
     return "\n".join(lines)
 
 

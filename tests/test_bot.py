@@ -881,9 +881,13 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     fake_bot.config = MagicMock(event_log_channel_id=111, event_channel_id=222)
 
     vs = ViewStore(MagicMock())
+    review_view = ReviewMissionView(fake_bot, m1.mission_id)
+    review_labels = [child.item.label for child in review_view.children]
+    assert review_labels == ["DUYỆT", "KHÔNG DUYỆT / BỔ SUNG", "HỦY NHIỆM VỤ"]
+
     for view_obj in (
         MissionDecisionView(fake_bot, m1.mission_id, confirmed=False),
-        ReviewMissionView(fake_bot, m1.mission_id),
+        review_view,
         RejectedActionView(fake_bot, m1.mission_id),
     ):
         vs.add_view(view_obj, message_id=123456)
@@ -955,6 +959,25 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
             now=t_start,
             now_ts=5300.0,
         )
+
+    # Manager cancel on pending_review mission removes mission with reason & sets 10-min cooldown
+    from src.events import format_log_card
+
+    m3 = await store.create_mission(
+        user_id=601, discord_name="u601", character_name="Test_Two", tier="hard", now=t_start
+    )
+    await store.accept_mission(m3.mission_id, log_message_id=888, now=t_start)
+    await store.submit_proofs(601, ["https://cdn.example/c.png"])
+    cancelled_by_mgr = await store.manager_cancel_mission(
+        m3.mission_id, "Ảnh chụp không hợp lệ", now_ts=6000.0
+    )
+    assert cancelled_by_mgr is not None
+    assert cancelled_by_mgr.reject_reason == "Ảnh chụp không hợp lệ"
+    assert store.get_active_mission(601) is None
+    assert store.get_cooldown_remaining(601, now_ts=6300.0) == 300
+    assert "Lý do hủy : Ảnh chụp không hợp lệ" in format_log_card(
+        cancelled_by_mgr, 0.0, "Hủy nhiệm vụ"
+    )
 
 
 @pytest.mark.asyncio
