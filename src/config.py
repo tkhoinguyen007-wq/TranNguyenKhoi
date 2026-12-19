@@ -48,7 +48,7 @@ class BotConfig:
         )
         fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or None
 
-        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
+        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "high").strip().lower()
         thinking_level = None if raw_thinking in ("", "none", "default") else raw_thinking
 
         system_instruction = (

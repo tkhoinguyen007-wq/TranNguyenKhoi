@@ -14,7 +14,7 @@ from google import genai
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REQUEST_TIMEOUT_SECONDS = 25.0
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
 DEFAULT_IMAGE_PROMPT = "Hãy xem và mô tả chi tiết hình ảnh này."
 DEFAULT_DOCUMENT_PROMPT = "Hãy đọc và tóm tắt nội dung tài liệu này."
 _URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -83,7 +83,7 @@ class GeminiChatService:
         api_key: str | None,
         model: str = "gemini-4-helium",
         system_instruction: str = "",
-        thinking_level: str | None = "low",
+        thinking_level: str | None = "high",
         fallback_model: str | None = "gemini-3.5-flash-lite",
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         knowledge_provider: Callable[[], str] | None = None,
