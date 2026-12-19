@@ -60,8 +60,10 @@ async def _update_log_message(
         log_msg = await log_channel.fetch_message(mission.log_message_id)
         points = bot.event_store.get_player_points(mission.character_name)
         content = format_log_card(mission, points, status_label)
+        total = len(mission.proof_urls)
+        start_idx = max(0, total - 10)
         embeds = []
-        for idx, url in enumerate(mission.proof_urls, 1):
+        for idx, url in enumerate(mission.proof_urls[start_idx:], start_idx + 1):
             emb = discord.Embed(title=f"Ảnh bằng chứng #{idx}", color=discord.Color.blue())
             emb.set_image(url=url)
             embeds.append(emb)
@@ -329,7 +331,7 @@ class RejectedActionView(discord.ui.View):
             )
             return
         await interaction.response.send_message(
-            "👉 Hãy dùng lệnh **`/nopanh`** và chọn ảnh bằng chứng bổ sung (chỉ mình bạn thấy). "
+            "👉 Hãy dùng lệnh **`/nopanh`** và chọn ảnh bằng chứng bổ sung (tối đa 5 ảnh cùng lúc, chỉ mình bạn thấy). "
             "Bot sẽ tự động cập nhật lại đơn sang **Đang chờ duyệt** trong kênh log!",
             ephemeral=True,
         )

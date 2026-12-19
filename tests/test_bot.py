@@ -816,8 +816,11 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
         rejected, status_label="Không duyệt", actor_name="_ngkhoi.9999", reason=rejected.reject_reason
     )
 
-    supp = await store.submit_proof(202, "https://cdn.example/proof2.png")
-    assert supp is not None and len(supp.proof_urls) == 2 and supp.status == "pending_review"
+    supp = await store.submit_proofs(
+        202,
+        ["https://cdn.example/proof2.png", "https://cdn.example/proof3.png"],
+    )
+    assert supp is not None and len(supp.proof_urls) == 3 and supp.status == "pending_review"
 
     approved_res = await store.approve_mission(m_super.mission_id)
     assert approved_res is not None

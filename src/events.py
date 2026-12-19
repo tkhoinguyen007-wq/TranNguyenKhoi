@@ -380,10 +380,18 @@ class EventStore:
         user_id: int,
         image_url: str,
     ) -> ActiveMission | None:
+        return await self.submit_proofs(user_id, [image_url])
+
+    async def submit_proofs(
+        self,
+        user_id: int,
+        image_urls: list[str],
+    ) -> ActiveMission | None:
         mission = self.get_active_mission(user_id)
-        if mission is None or mission.status not in ("accepted", "rejected"):
+        cleaned = [u for u in image_urls if u]
+        if mission is None or not cleaned or mission.status not in ("accepted", "rejected"):
             return None
-        mission.proof_urls.append(image_url)
+        mission.proof_urls.extend(cleaned)
         mission.status = "pending_review"
         mission.reject_reason = None
         await self.save()
@@ -492,7 +500,7 @@ def format_mission_card(
     if confirmed:
         text += (
             "\n\n**BẠN HÃY HOÀN THÀNH NHIỆM VỤ VÀ CAP MÀN HÌNH LẠI GỬI TẠI ĐÂY**\n"
-            "👉 Dùng lệnh `/nopanh` để nộp ảnh bằng chứng hoàn thành nhiệm vụ (chỉ mình bạn thấy)."
+            "👉 Dùng lệnh `/nopanh` để nộp ảnh bằng chứng (có thể chọn tối đa 5 ảnh cùng lúc, chỉ mình bạn thấy)."
         )
     return text
 

@@ -1234,14 +1234,22 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="nopanh",
-            description="Nộp ảnh bằng chứng hoàn thành nhiệm vụ sự kiện (chỉ mình bạn thấy)",
+            description="Nộp nhiều ảnh bằng chứng hoàn thành nhiệm vụ sự kiện (tối đa 5 ảnh/lần)",
         )
         @app_commands.describe(
-            anh="Ảnh chụp màn hình bằng chứng hoàn thành nhiệm vụ (rõ nét, có ngày/giờ/năm)"
+            anh="Ảnh bằng chứng 1 (bắt buộc — rõ nét, có ngày/giờ/năm)",
+            anh_2="Ảnh bằng chứng 2 (tùy chọn)",
+            anh_3="Ảnh bằng chứng 3 (tùy chọn)",
+            anh_4="Ảnh bằng chứng 4 (tùy chọn)",
+            anh_5="Ảnh bằng chứng 5 (tùy chọn)",
         )
         async def nopanh_command(
             interaction: discord.Interaction,
             anh: discord.Attachment,
+            anh_2: discord.Attachment | None = None,
+            anh_3: discord.Attachment | None = None,
+            anh_4: discord.Attachment | None = None,
+            anh_5: discord.Attachment | None = None,
         ) -> None:
             mission = self.event_store.get_active_mission(interaction.user.id)
             if mission is None or mission.status not in ("accepted", "rejected"):
@@ -1251,16 +1259,21 @@ class DiscordGeminiBot(commands.Bot):
                 )
                 return
 
-            mime_type = resolve_image_mime_type(anh.content_type, anh.filename)
-            if not mime_type:
+            attachments = [a for a in (anh, anh_2, anh_3, anh_4, anh_5) if a is not None]
+            invalid_files = [
+                a.filename for a in attachments if not resolve_image_mime_type(a.content_type, a.filename)
+            ]
+            if invalid_files:
+                bad_list = ", ".join(f"`{name}`" for name in invalid_files)
                 await interaction.response.send_message(
-                    "File bạn chọn không phải ảnh hợp lệ. Hãy chọn ảnh `PNG`, `JPG`, `WEBP` hoặc `GIF` nhé.",
+                    f"Các file sau không phải ảnh hợp lệ: {bad_list}. Hãy chọn ảnh `PNG`, `JPG`, `WEBP` hoặc `GIF` nhé.",
                     ephemeral=True,
                 )
                 return
 
             await interaction.response.defer(ephemeral=True, thinking=True)
-            updated = await self.event_store.submit_proof(interaction.user.id, anh.url)
+            valid_urls = [a.url for a in attachments]
+            updated = await self.event_store.submit_proofs(interaction.user.id, valid_urls)
             if updated is None:
                 await interaction.followup.send(
                     "Không thể cập nhật bằng chứng cho nhiệm vụ hiện tại.", ephemeral=True
@@ -1274,8 +1287,10 @@ class DiscordGeminiBot(commands.Bot):
                 log_channel = await _fetch_text_channel(self, self.config.event_log_channel_id)
                 if log_channel is not None:
                     points = self.event_store.get_player_points(updated.character_name)
+                    total = len(updated.proof_urls)
+                    start_idx = max(0, total - 10)
                     embeds = []
-                    for idx, url in enumerate(updated.proof_urls, 1):
+                    for idx, url in enumerate(updated.proof_urls[start_idx:], start_idx + 1):
                         emb = discord.Embed(
                             title=f"Ảnh bằng chứng #{idx}", color=discord.Color.blue()
                         )
@@ -1290,7 +1305,8 @@ class DiscordGeminiBot(commands.Bot):
                     await self.event_store.save()
 
             await interaction.followup.send(
-                f"✅ Đã nộp ảnh bằng chứng cho **{updated.character_name}**! "
+                f"✅ Đã nộp **{len(valid_urls)} ảnh** bằng chứng cho **{updated.character_name}** "
+                f"(tổng cộng **{len(updated.proof_urls)} ảnh**)! "
                 f"Đơn của bạn đã chuyển sang trạng thái **Đang chờ duyệt**.",
                 ephemeral=True,
             )
