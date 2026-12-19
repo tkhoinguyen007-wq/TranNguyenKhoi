@@ -586,7 +586,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "xemtop", "phanthuong"}.issubset(
         command_names
     )
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"
@@ -766,6 +766,75 @@ async def test_teach_url_summarizes_via_url_context_and_saves_knowledge(tmp_path
     sent_pdf_input = fake_client.aio.interactions.calls[1]["input"]
     assert isinstance(sent_pdf_input, list)
     assert sent_pdf_input[1]["type"] == "document"
+
+
+@pytest.mark.asyncio
+async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) -> None:
+    from src.events import (
+        EventStore,
+        VN_TZ,
+        format_event_announcement,
+        format_mission_card,
+        format_public_result,
+    )
+
+    store = EventStore(file_path=tmp_path / "events.json")
+    t_start = datetime(2026, 12, 20, 10, 0, tzinfo=VN_TZ)
+    started, ends = await store.start_event(now=t_start)
+    assert ends == datetime(2026, 12, 23, 0, 0, tzinfo=VN_TZ)
+    assert store.is_event_open(now=t_start + timedelta(days=2)) is True
+    assert store.is_event_open(now=ends) is False
+    assert "00H00 23/12/2026" in format_event_announcement(started, ends)
+
+    # Easy (2 tasks, 0.5 pt), Hard (2 tasks, 2 pts), Super Hard (3 tasks, 6 pts)
+    m_easy = await store.create_mission(
+        user_id=101, discord_name="u1", character_name="Vo_Tien", tier="easy", now=t_start
+    )
+    assert len(m_easy.tasks) == 2
+    assert m_easy.points == 0.5
+    assert "/nopanh" in format_mission_card(m_easy, 0.0, confirmed=True)
+
+    # Cancel applies 10-minute cooldown (600s)
+    await store.cancel_mission(101, now_ts=1000.0)
+    assert store.get_active_mission(101) is None
+    assert store.get_cooldown_remaining(101, now_ts=1300.0) == 300
+    assert store.get_cooldown_remaining(101, now_ts=1601.0) == 0
+
+    # Super hard (3 tasks, 6 pts) -> accept -> submit -> reject -> supplement -> approve
+    m_super = await store.create_mission(
+        user_id=202, discord_name="u2", character_name="Luon_Dung", tier="super_hard", now=t_start
+    )
+    assert len(m_super.tasks) == 3
+    assert m_super.points == 6.0
+    await store.accept_mission(m_super.mission_id, log_message_id=999, now=t_start)
+    submitted = await store.submit_proof(202, "https://cdn.example/proof1.png")
+    assert submitted is not None and submitted.status == "pending_review"
+
+    rejected = await store.reject_mission(m_super.mission_id, "Ảnh bị mờ")
+    assert rejected is not None and rejected.status == "rejected"
+    assert "Ảnh bị mờ" in format_public_result(
+        rejected, status_label="Không duyệt", actor_name="_ngkhoi.9999", reason=rejected.reject_reason
+    )
+
+    supp = await store.submit_proof(202, "https://cdn.example/proof2.png")
+    assert supp is not None and len(supp.proof_urls) == 2 and supp.status == "pending_review"
+
+    approved_res = await store.approve_mission(m_super.mission_id)
+    assert approved_res is not None
+    _, player = approved_res
+    assert player.points == 6.0
+    assert player.super_hard_count == 1
+    assert len(player.rewards) == 1
+    assert store.get_active_mission(202) is None
+    assert store.get_leaderboard()[0].name == "Luon_Dung"
+    assert len(store.get_rewards_summary()) == 1
+
+    # Close event clears rewards but preserves points!
+    cleared = await store.close_event()
+    assert cleared == 1
+    assert store.is_event_open(now=t_start) is False
+    assert store.get_player_points("Luon_Dung") == 6.0
+    assert store.get_rewards_summary() == []
 
 
 @pytest.mark.asyncio

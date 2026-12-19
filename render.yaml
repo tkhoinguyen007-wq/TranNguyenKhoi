@@ -23,6 +23,10 @@ services:
         value: "1573406966771097700"
       - key: KNOWLEDGE_CHANNEL_ID
         value: "1572937441453539338"
+      - key: EVENT_CHANNEL_ID
+        value: "1583904243142754416"
+      - key: EVENT_LOG_CHANNEL_ID
+        value: "1583905468873703704"
       - key: MANAGER_ROLE_NAME
         value: Manager Department
       - key: KNOWLEDGE_MANAGER_USERNAMES

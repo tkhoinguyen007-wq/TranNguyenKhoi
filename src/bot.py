@@ -24,6 +24,19 @@ from src.ai_service import (
     extract_urls,
 )
 from src.config import BotConfig
+from src.event_views import (
+    DynamicEventButton,
+    EventPanelView,
+    ReviewMissionView,
+    _fetch_text_channel,
+    _update_log_message,
+)
+from src.events import (
+    EventStore,
+    format_event_announcement,
+    format_log_card,
+    format_points,
+)
 from src.knowledge import KnowledgeStore
 from src.utils import split_message
 
@@ -355,6 +368,12 @@ class DiscordGeminiBot(commands.Bot):
             gist_id=config.knowledge_gist_id,
             github_token=config.knowledge_github_token,
         )
+        self.event_store = EventStore(
+            file_path=config.event_file,
+            gist_id=config.knowledge_gist_id,
+            github_token=config.knowledge_github_token,
+        )
+        self._pending_event_close: dict[tuple[int, int], float] = {}
         self.ai_service = ai_service or GeminiChatService(
             api_key=config.gemini_api_key,
             model=config.gemini_model,
@@ -385,9 +404,21 @@ class DiscordGeminiBot(commands.Bot):
             "cloud_backup_error": self.knowledge_store.last_cloud_error,
         }
 
+    def is_event_manager(self, user: Any) -> bool:
+        """Return True if user holds Manager Department, Người quản lí, Quyền quản lí, or owner."""
+        if is_knowledge_manager(user, self.config):
+            return True
+        extra_roles = {"manager department", "người quản lí", "người quản lý", "quyền quản lí", "quyền quản lý"}
+        roles = getattr(user, "roles", None) or ()
+        return any((getattr(role, "name", "") or "").strip().lower() in extra_roles for role in roles)
+
     async def setup_hook(self) -> None:
-        """Load persisted knowledge and sync application slash commands."""
+        """Load persisted knowledge & events, register persistent views, and sync commands."""
         await self.knowledge_store.async_load()
+        await self.event_store.async_load()
+
+        self.add_view(EventPanelView(self))
+        self.add_dynamic_items(DynamicEventButton)
 
         if not self._commands_registered:
             self._register_commands()
@@ -744,6 +775,21 @@ class DiscordGeminiBot(commands.Bot):
             return
 
         is_dm = isinstance(message.channel, discord.DMChannel)
+
+        # Handle "DONE" confirmation for /sukien tat
+        close_key = (message.channel.id, message.author.id)
+        close_deadline = self._pending_event_close.get(close_key)
+        if close_deadline is not None:
+            if time.monotonic() > close_deadline:
+                self._pending_event_close.pop(close_key, None)
+            elif message.content.strip().upper() == "DONE":
+                self._pending_event_close.pop(close_key, None)
+                cleared_rewards = await self.event_store.close_event()
+                await message.reply(
+                    f"✅ Đã đóng sự kiện! Đã xóa **{cleared_rewards}** dữ liệu phần thưởng và giữ nguyên toàn bộ **Điểm thi đua** của các thành viên.",
+                    mention_author=False,
+                )
+                return
 
         if message.author.bot:
             if (
@@ -1134,6 +1180,178 @@ class DiscordGeminiBot(commands.Bot):
                     "Hiện chưa có hội thoại nào được lưu trong kênh này.",
                     ephemeral=True,
                 )
+
+        @self.tree.command(
+            name="sukien",
+            description="Bật hoặc tắt sự kiện cày nhiệm vụ 3 ngày (Role Manager Department / Người quản lí)",
+        )
+        @app_commands.describe(trang_thai="Chọn bat để mở sự kiện 3 ngày hoặc tat để đóng sự kiện")
+        @app_commands.choices(
+            trang_thai=[
+                app_commands.Choice(name="bat (Mở sự kiện 3 ngày)", value="bat"),
+                app_commands.Choice(name="tat (Đóng sự kiện)", value="tat"),
+            ]
+        )
+        async def sukien_command(
+            interaction: discord.Interaction,
+            trang_thai: app_commands.Choice[str],
+        ) -> None:
+            if not self.is_event_manager(interaction.user):
+                await interaction.response.send_message(
+                    "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có quyền sử dụng `/sukien`.",
+                    ephemeral=True,
+                )
+                return
+
+            if trang_thai.value == "bat":
+                await interaction.response.defer(ephemeral=True)
+                started_at, ends_at = await self.event_store.start_event()
+                event_channel = await _fetch_text_channel(self, self.config.event_channel_id)
+                if event_channel is None:
+                    await interaction.followup.send(
+                        "Không tìm thấy kênh `│《⛳》ɴʜᴀ̣̂ɴ-ɴᴠ-ꜱᴜ̛̣-ᴋɪᴇ̣̂ɴ`. Hãy kiểm tra lại quyền bot hoặc `EVENT_CHANNEL_ID`.",
+                        ephemeral=True,
+                    )
+                    return
+
+                announcement = format_event_announcement(started_at, ends_at)
+                await event_channel.send(content=announcement, view=EventPanelView(self))
+                await interaction.followup.send(
+                    f"✅ Đã bật sự kiện trong 3 ngày (đến **{ends_at.strftime('00H00 %d/%m/%Y')}**) và gửi bảng nhận nhiệm vụ vào <#{event_channel.id}>!",
+                    ephemeral=True,
+                )
+                return
+
+            # trang_thai.value == "tat"
+            self._pending_event_close[(interaction.channel_id or 0, interaction.user.id)] = (
+                time.monotonic() + 60.0
+            )
+            await interaction.response.send_message(
+                "Chắc là bạn muốn đóng sự kiện ? Đã trao quà hết chưa ? "
+                "Nếu rồi thì chat **`DONE`** ngay tại kênh này trong vòng 60 giây "
+                "*(sau khi chat `DONE`, bot sẽ xóa các dữ liệu về phần thưởng và chỉ giữ lại Điểm thi đua)*.",
+            )
+
+        @self.tree.command(
+            name="nopanh",
+            description="Nộp ảnh bằng chứng hoàn thành nhiệm vụ sự kiện (chỉ mình bạn thấy)",
+        )
+        @app_commands.describe(
+            anh="Ảnh chụp màn hình bằng chứng hoàn thành nhiệm vụ (rõ nét, có ngày/giờ/năm)"
+        )
+        async def nopanh_command(
+            interaction: discord.Interaction,
+            anh: discord.Attachment,
+        ) -> None:
+            mission = self.event_store.get_active_mission(interaction.user.id)
+            if mission is None or mission.status not in ("accepted", "rejected"):
+                await interaction.response.send_message(
+                    "Bạn hiện không có nhiệm vụ nào đang làm hoặc cần bổ sung ảnh. Hãy nhận & bấm **XÁC NHẬN** nhiệm vụ trước nhé!",
+                    ephemeral=True,
+                )
+                return
+
+            mime_type = resolve_image_mime_type(anh.content_type, anh.filename)
+            if not mime_type:
+                await interaction.response.send_message(
+                    "File bạn chọn không phải ảnh hợp lệ. Hãy chọn ảnh `PNG`, `JPG`, `WEBP` hoặc `GIF` nhé.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            updated = await self.event_store.submit_proof(interaction.user.id, anh.url)
+            if updated is None:
+                await interaction.followup.send(
+                    "Không thể cập nhật bằng chứng cho nhiệm vụ hiện tại.", ephemeral=True
+                )
+                return
+
+            review_view = ReviewMissionView(self, updated.mission_id)
+            if updated.log_message_id:
+                await _update_log_message(self, updated, "Đang chờ duyệt", view=review_view)
+            else:
+                log_channel = await _fetch_text_channel(self, self.config.event_log_channel_id)
+                if log_channel is not None:
+                    points = self.event_store.get_player_points(updated.character_name)
+                    embeds = []
+                    for idx, url in enumerate(updated.proof_urls, 1):
+                        emb = discord.Embed(
+                            title=f"Ảnh bằng chứng #{idx}", color=discord.Color.blue()
+                        )
+                        emb.set_image(url=url)
+                        embeds.append(emb)
+                    sent = await log_channel.send(
+                        content=format_log_card(updated, points, "Đang chờ duyệt"),
+                        embeds=embeds,
+                        view=review_view,
+                    )
+                    updated.log_message_id = sent.id
+                    await self.event_store.save()
+
+            await interaction.followup.send(
+                f"✅ Đã nộp ảnh bằng chứng cho **{updated.character_name}**! "
+                f"Đơn của bạn đã chuyển sang trạng thái **Đang chờ duyệt**.",
+                ephemeral=True,
+            )
+
+        @self.tree.command(
+            name="xemtop",
+            description="Xem bảng xếp hạng điểm thi đua và số nhiệm vụ Dễ / Khó / Siêu khó",
+        )
+        async def xemtop_command(interaction: discord.Interaction) -> None:
+            leaderboard = self.event_store.get_leaderboard()
+            if not leaderboard:
+                await interaction.response.send_message(
+                    "Chưa có thành viên nào có điểm thi đua sự kiện.", ephemeral=True
+                )
+                return
+
+            lines = []
+            for rank, player in enumerate(leaderboard[:25], 1):
+                medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"#{rank}")
+                lines.append(
+                    f"{medal} **{player.name}** — **{format_points(player.points)} điểm** "
+                    f"*(Dễ: {player.easy_count} | Khó: {player.hard_count} | Siêu khó: {player.super_hard_count})*"
+                )
+            embed = discord.Embed(
+                title="🏆 BẢNG XẾP HẠNG ĐIỂM THI ĐUA SỰ KIỆN",
+                description="\n".join(lines),
+                color=discord.Color.gold(),
+                timestamp=datetime.now(timezone.utc),
+            )
+            await interaction.response.send_message(embed=embed)
+
+        @self.tree.command(
+            name="phanthuong",
+            description="Xem toàn bộ phần thưởng các thành viên đã đạt được trong sự kiện",
+        )
+        async def phanthuong_command(interaction: discord.Interaction) -> None:
+            rewarded = self.event_store.get_rewards_summary()
+            if not rewarded:
+                await interaction.response.send_message(
+                    "Hiện chưa có phần thưởng nào được ghi nhận trong sự kiện.", ephemeral=True
+                )
+                return
+
+            lines = []
+            for player in rewarded:
+                reward_counts: dict[str, int] = {}
+                for item in player.rewards:
+                    reward_counts[item] = reward_counts.get(item, 0) + 1
+                reward_str = ", ".join(
+                    f"{name} x{cnt}" if cnt > 1 else name
+                    for name, cnt in reward_counts.items()
+                )
+                lines.append(
+                    f"- **{player.name}** ({format_points(player.points)} điểm): {reward_str}"
+                )
+
+            full_text = "**🎁 DANH SÁCH PHẦN THƯỞNG SỰ KIỆN**\n" + "\n".join(lines)
+            chunks = split_message(full_text)
+            await interaction.response.send_message(chunks[0])
+            for extra in chunks[1:]:
+                await interaction.followup.send(extra)
 
         @self.tree.command(name="help", description="Xem danh sách lệnh và cách trò chuyện với bot")
         async def help_command(interaction: discord.Interaction) -> None:

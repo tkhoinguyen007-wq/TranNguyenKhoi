@@ -29,10 +29,13 @@ class BotConfig:
     port: int
     ai_chat_channel_id: int | None = 1573406966771097700
     knowledge_channel_id: int | None = 1572937441453539338
+    event_channel_id: int | None = 1583904243142754416
+    event_log_channel_id: int | None = 1583905468873703704
     manager_role_name: str = "Manager Department"
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
     trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766", "1572692030079893544")
     knowledge_file: Path = Path("data/knowledge.json")
+    event_file: Path = Path("data/events.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
 
@@ -86,6 +89,22 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("KNOWLEDGE_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
+        raw_event_channel = os.getenv("EVENT_CHANNEL_ID", "1583904243142754416").strip()
+        event_channel_id: int | None = None
+        if raw_event_channel and raw_event_channel.lower() not in ("none", "off", "0"):
+            try:
+                event_channel_id = int(raw_event_channel)
+            except ValueError as exc:
+                raise ValueError("EVENT_CHANNEL_ID must be a numeric Discord channel ID.") from exc
+
+        raw_event_log_channel = os.getenv("EVENT_LOG_CHANNEL_ID", "1583905468873703704").strip()
+        event_log_channel_id: int | None = None
+        if raw_event_log_channel and raw_event_log_channel.lower() not in ("none", "off", "0"):
+            try:
+                event_log_channel_id = int(raw_event_log_channel)
+            except ValueError as exc:
+                raise ValueError("EVENT_LOG_CHANNEL_ID must be a numeric Discord channel ID.") from exc
+
         manager_role_name = (
             os.getenv("MANAGER_ROLE_NAME", "Manager Department").strip() or "Manager Department"
         )
@@ -103,6 +122,9 @@ class BotConfig:
         knowledge_file = Path(
             os.getenv("KNOWLEDGE_FILE", "data/knowledge.json").strip() or "data/knowledge.json"
         )
+        event_file = Path(
+            os.getenv("EVENT_FILE", "data/events.json").strip() or "data/events.json"
+        )
         knowledge_gist_id = os.getenv("KNOWLEDGE_GIST_ID", "").strip() or None
         knowledge_github_token = os.getenv("KNOWLEDGE_GITHUB_TOKEN", "").strip() or None
 
@@ -117,10 +139,13 @@ class BotConfig:
             port=port,
             ai_chat_channel_id=ai_chat_channel_id,
             knowledge_channel_id=knowledge_channel_id,
+            event_channel_id=event_channel_id,
+            event_log_channel_id=event_log_channel_id,
             manager_role_name=manager_role_name,
             manager_usernames=manager_usernames,
             trusted_knowledge_bots=trusted_knowledge_bots,
             knowledge_file=knowledge_file,
+            event_file=event_file,
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,
         )
