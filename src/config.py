@@ -29,7 +29,7 @@ class BotConfig:
     port: int
     ai_chat_channel_id: int | None = 1573406966771097700
     knowledge_channel_id: int | None = 1572937441453539338
-    manager_role_name: str = "Người quản lí"
+    manager_role_name: str = "Manager Department"
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
     trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766", "1572692030079893544")
     knowledge_file: Path = Path("data/knowledge.json")
@@ -86,7 +86,9 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("KNOWLEDGE_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
-        manager_role_name = os.getenv("MANAGER_ROLE_NAME", "Người quản lí").strip() or "Người quản lí"
+        manager_role_name = (
+            os.getenv("MANAGER_ROLE_NAME", "Manager Department").strip() or "Manager Department"
+        )
         raw_managers = os.getenv("KNOWLEDGE_MANAGER_USERNAMES", "_ngkhoi.9999").strip()
         manager_usernames = tuple(
             name.strip().lower() for name in raw_managers.split(",") if name.strip()

@@ -448,7 +448,7 @@ def test_is_knowledge_manager_role_and_username() -> None:
     manager_member = SimpleNamespace(
         name="someone_else",
         display_name="Someone",
-        roles=[SimpleNamespace(name="  Người quản lí ")],
+        roles=[SimpleNamespace(name="  Manager Department ")],
     )
     impersonator = SimpleNamespace(
         name="random_user",

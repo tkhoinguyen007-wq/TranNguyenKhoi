@@ -24,7 +24,7 @@ services:
       - key: KNOWLEDGE_CHANNEL_ID
         value: "1572937441453539338"
       - key: MANAGER_ROLE_NAME
-        value: Người quản lí
+        value: Manager Department
       - key: KNOWLEDGE_MANAGER_USERNAMES
         value: _ngkhoi.9999
       - key: TRUSTED_KNOWLEDGE_BOTS

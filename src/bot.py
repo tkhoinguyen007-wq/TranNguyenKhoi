@@ -1033,7 +1033,7 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="teach",
-            description="Dạy kiến thức từ chữ, link web, file PDF/text hoặc ảnh (Role Người quản lí / _ngkhoi.9999)",
+            description="Dạy kiến thức từ chữ, link web, file PDF/text hoặc ảnh (Manager Department / _ngkhoi.9999)",
         )
         @app_commands.describe(
             content="Nội dung kiến thức, ghi chú hoặc link trang web công khai (tùy chọn nếu có đính kèm file)",
@@ -1104,7 +1104,7 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="forget",
-            description="Xóa một mục kiến thức theo số ID (chỉ Role Người quản lí hoặc _ngkhoi.9999)",
+            description="Xóa một mục kiến thức theo số ID (Role Manager Department hoặc _ngkhoi.9999)",
         )
         @app_commands.describe(target="Số ID kiến thức cần xóa (vd: 1)")
         async def forget_command(interaction: discord.Interaction, target: str) -> None:
