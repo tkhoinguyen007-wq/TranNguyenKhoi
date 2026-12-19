@@ -841,6 +841,123 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
 
 
 @pytest.mark.asyncio
+async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from discord.ui.view import ViewStore
+    from src.event_views import (
+        MissionDecisionView,
+        RejectedActionView,
+        ReviewMissionView,
+        _handle_approve_mission,
+        _handle_confirm_mission,
+    )
+    from src.events import EventStore, VN_TZ
+
+    store = EventStore(file_path=tmp_path / "events.json")
+    t_start = datetime(2026, 12, 20, 10, 0, tzinfo=VN_TZ)
+    await store.start_event(now=t_start)
+
+    # 1. Store-level single-mission & 10-min cooldown enforcement
+    m1 = await store.create_mission(
+        user_id=501, discord_name="u501", character_name="Test_One", tier="easy", now=t_start
+    )
+    with pytest.raises(ValueError, match="active mission"):
+        await store.create_mission(
+            user_id=501, discord_name="u501", character_name="Test_One", tier="hard", now=t_start
+        )
+    # Wrong mission_id cannot cancel active mission
+    assert await store.cancel_mission(501, now_ts=1000.0, mission_id="deadbeef00") is None
+    assert store.get_active_mission(501) is not None
+    # Approve refuses non-pending_review mission
+    assert await store.approve_mission(m1.mission_id) is None
+
+    # 2. All event views must be fully dynamic (ZERO duplicate entries in ViewStore._views)
+    fake_bot = MagicMock()
+    fake_bot.event_store = store
+    fake_bot._event_processing_missions = set()
+    fake_bot._event_rolling_users = set()
+    fake_bot.is_event_manager = MagicMock(return_value=True)
+    fake_bot.config = MagicMock(event_log_channel_id=111, event_channel_id=222)
+
+    vs = ViewStore(MagicMock())
+    for view_obj in (
+        MissionDecisionView(fake_bot, m1.mission_id, confirmed=False),
+        ReviewMissionView(fake_bot, m1.mission_id),
+        RejectedActionView(fake_bot, m1.mission_id),
+    ):
+        vs.add_view(view_obj, message_id=123456)
+    assert vs._views == {}
+    assert len(vs._dynamic_items) == 1
+
+    # 3. Concurrent double-click on XÁC NHẬN must only post ONE log message
+    log_channel = MagicMock()
+    sent_msg = MagicMock(id=77777)
+
+    async def slow_send(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        return sent_msg
+
+    log_channel.send = AsyncMock(side_effect=slow_send)
+    log_msg_obj = MagicMock()
+    log_msg_obj.edit = AsyncMock()
+    log_channel.fetch_message = AsyncMock(return_value=log_msg_obj)
+
+    event_channel = MagicMock()
+    event_channel.send = AsyncMock()
+    fake_bot.get_channel = MagicMock(
+        side_effect=lambda cid: log_channel if cid == 111 else event_channel
+    )
+
+    def make_interaction(uid: int):
+        inter = MagicMock()
+        inter.user = MagicMock(id=uid)
+        inter.user.__str__ = lambda _s: f"user_{uid}"
+        inter.response = MagicMock()
+        inter.response.defer = AsyncMock()
+        inter.response.send_message = AsyncMock()
+        inter.edit_original_response = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
+        return inter
+
+    inter1 = make_interaction(501)
+    inter2 = make_interaction(501)
+    await asyncio.gather(
+        _handle_confirm_mission(fake_bot, m1.mission_id, inter1),
+        _handle_confirm_mission(fake_bot, m1.mission_id, inter2),
+    )
+    assert log_channel.send.await_count == 1
+    assert inter2.response.send_message.await_count == 1
+    assert store.get_active_mission(501).status == "accepted"
+
+    # 4. Submit proofs -> approve succeeds cleanly, clears active mission so user can pick a new one
+    await store.submit_proofs(501, ["https://cdn.example/a.png", "https://cdn.example/b.png"])
+    mgr_inter = make_interaction(999)
+    await _handle_approve_mission(fake_bot, m1.mission_id, mgr_inter)
+    assert mgr_inter.response.defer.await_count == 1
+    assert store.get_active_mission(501) is None
+    assert store.get_player_points("Test_One") == 0.5
+    assert log_msg_obj.edit.await_count == 1
+    assert event_channel.send.await_count == 1
+
+    # User can immediately roll a new mission after approval, and canceling enforces 10-min cooldown
+    m2 = await store.create_mission(
+        user_id=501, discord_name="u501", character_name="Test_One", tier="easy", now=t_start
+    )
+    await store.cancel_mission(501, now_ts=5000.0, mission_id=m2.mission_id)
+    with pytest.raises(ValueError, match="cooldown"):
+        await store.create_mission(
+            user_id=501,
+            discord_name="u501",
+            character_name="Test_One",
+            tier="easy",
+            now=t_start,
+            now_ts=5300.0,
+        )
+
+
+@pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:
     app = create_health_app(lambda: {"status": "ok", "bot_ready": True, "guild_count": 2})
     async with TestClient(TestServer(app)) as client:

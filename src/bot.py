@@ -374,6 +374,8 @@ class DiscordGeminiBot(commands.Bot):
             github_token=config.knowledge_github_token,
         )
         self._pending_event_close: dict[tuple[int, int], float] = {}
+        self._event_rolling_users: set[int] = set()
+        self._event_processing_missions: set[str] = set()
         self.ai_service = ai_service or GeminiChatService(
             api_key=config.gemini_api_key,
             model=config.gemini_model,
@@ -1255,6 +1257,12 @@ class DiscordGeminiBot(commands.Bot):
             if mission is None or mission.status not in ("accepted", "rejected"):
                 await interaction.response.send_message(
                     "Bạn hiện không có nhiệm vụ nào đang làm hoặc cần bổ sung ảnh. Hãy nhận & bấm **XÁC NHẬN** nhiệm vụ trước nhé!",
+                    ephemeral=True,
+                )
+                return
+            if mission.mission_id in self._event_processing_missions:
+                await interaction.response.send_message(
+                    "Đơn nhiệm vụ của bạn đang được xử lý, vui lòng thử lại sau vài giây.",
                     ephemeral=True,
                 )
                 return

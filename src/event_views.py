@@ -97,6 +97,408 @@ async def _send_public_event_notice(
         logger.warning("Could not send public event notice to channel %s", bot.config.event_channel_id)
 
 
+async def _handle_confirm_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    """Handle Confirm button click atomically so double-clicks cannot duplicate missions."""
+    store = bot.event_store
+    mission = store.find_mission_by_id(mission_id)
+    if mission is None or mission.user_id != interaction.user.id:
+        await interaction.response.send_message(
+            "Nhiệm vụ này không còn tồn tại hoặc không thuộc về bạn.", ephemeral=True
+        )
+        return
+    if mission.status != "offered":
+        await interaction.response.send_message(
+            "Nhiệm vụ này đã được xác nhận trước đó rồi! Hãy hoàn thành và dùng `/nopanh` nhé.",
+            ephemeral=True,
+        )
+        return
+    if mission_id in bot._event_processing_missions:
+        await interaction.response.send_message(
+            "Đang xử lý xác nhận nhiệm vụ của bạn, vui lòng không bấm lặp lại!",
+            ephemeral=True,
+        )
+        return
+
+    bot._event_processing_missions.add(mission_id)
+    try:
+        await interaction.response.defer(ephemeral=True)
+        points = store.get_player_points(mission.character_name)
+        log_msg_id: int | None = None
+        log_channel = await _fetch_text_channel(bot, bot.config.event_log_channel_id)
+        if log_channel is not None:
+            try:
+                mission.status = "accepted"
+                sent_log = await log_channel.send(
+                    format_log_card(mission, points, "Đã nhận và đang làm")
+                )
+                log_msg_id = sent_log.id
+            except (discord.Forbidden, discord.HTTPException):
+                logger.warning("Failed to post accepted mission to #log-ai")
+
+        await store.accept_mission(mission_id, log_message_id=log_msg_id)
+        confirmed_card = format_mission_card(mission, points, confirmed=True)
+        await interaction.edit_original_response(
+            content=confirmed_card,
+            view=MissionDecisionView(bot, mission_id, confirmed=True),
+        )
+    finally:
+        bot._event_processing_missions.discard(mission_id)
+
+
+async def _handle_cancel_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    """Handle Cancel button click on the ephemeral mission card."""
+    store = bot.event_store
+    mission = store.find_mission_by_id(mission_id)
+    if mission is None or mission.user_id != interaction.user.id:
+        await interaction.response.send_message(
+            "Nhiệm vụ này đã bị hủy hoặc không thuộc về bạn.", ephemeral=True
+        )
+        return
+    if mission_id in bot._event_processing_missions:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đang được xử lý, vui lòng chờ giây lát.", ephemeral=True
+        )
+        return
+
+    bot._event_processing_missions.add(mission_id)
+    try:
+        await interaction.response.defer(ephemeral=True)
+        cancelled = await store.cancel_mission(interaction.user.id, mission_id=mission_id)
+        if cancelled is None:
+            await interaction.followup.send(
+                "Nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+            )
+            return
+
+        if cancelled.log_message_id:
+            await _update_log_message(bot, cancelled, "Đã hủy", view=None)
+            await _send_public_event_notice(
+                bot,
+                cancelled,
+                status_label="Hủy nhiệm vụ",
+                actor_name=str(interaction.user),
+            )
+
+        await interaction.edit_original_response(
+            content="✅ **BẠN ĐÃ HỦY NHIỆM VỤ THÀNH CÔNG , ĐỢI 10 PHÚT SAU ĐỂ CÓ THỂ NHẬN NHIỆM VỤ KHÁC !**",
+            view=None,
+        )
+    finally:
+        bot._event_processing_missions.discard(mission_id)
+
+
+async def _handle_supplement_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    mission = bot.event_store.find_mission_by_id(mission_id)
+    if mission is None or mission.user_id != interaction.user.id:
+        await interaction.response.send_message(
+            "Chỉ thành viên nhận nhiệm vụ này mới có thể bổ sung bằng chứng.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        "👉 Hãy dùng lệnh **`/nopanh`** và chọn ảnh bằng chứng bổ sung (tối đa 5 ảnh cùng lúc, chỉ mình bạn thấy). "
+        "Bot sẽ tự động cập nhật lại đơn sang **Đang chờ duyệt** trong kênh log!",
+        ephemeral=True,
+    )
+
+
+async def _handle_rejected_cancel_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    mission = bot.event_store.find_mission_by_id(mission_id)
+    if mission is None or mission.user_id != interaction.user.id:
+        await interaction.response.send_message(
+            "Chỉ thành viên nhận nhiệm vụ này mới có thể hủy.", ephemeral=True
+        )
+        return
+    if mission_id in bot._event_processing_missions:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đang được xử lý, vui lòng chờ giây lát.", ephemeral=True
+        )
+        return
+
+    bot._event_processing_missions.add(mission_id)
+    try:
+        await interaction.response.defer(ephemeral=True)
+        cancelled = await bot.event_store.cancel_mission(
+            interaction.user.id, mission_id=mission_id
+        )
+        if cancelled is None:
+            await interaction.followup.send(
+                "Nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+            )
+            return
+
+        await _update_log_message(bot, cancelled, "Đã hủy", view=None)
+        if interaction.message is not None:
+            try:
+                await interaction.message.edit(
+                    content=format_public_result(
+                        cancelled,
+                        status_label="Hủy nhiệm vụ",
+                        actor_name=str(interaction.user),
+                    ),
+                    view=None,
+                )
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                logger.warning("Could not edit rejected public notice after cancel")
+
+        await interaction.followup.send(
+            "✅ **BẠN ĐÃ HỦY NHIỆM VỤ THÀNH CÔNG , ĐỢI 10 PHÚT SAU ĐỂ CÓ THỂ NHẬN NHIỆM VỤ KHÁC !**",
+            ephemeral=True,
+        )
+    finally:
+        bot._event_processing_missions.discard(mission_id)
+
+
+async def _handle_approve_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    if not bot.is_event_manager(interaction.user):
+        await interaction.response.send_message(
+            "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có thể duyệt nhiệm vụ.",
+            ephemeral=True,
+        )
+        return
+
+    mission = bot.event_store.find_mission_by_id(mission_id)
+    if mission is None:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+        )
+        return
+    if mission.status != "pending_review":
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này hiện không ở trạng thái **Đang chờ duyệt**.",
+            ephemeral=True,
+        )
+        return
+    if mission_id in bot._event_processing_missions:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đang được quản lí khác xử lý, vui lòng chờ giây lát.",
+            ephemeral=True,
+        )
+        return
+
+    bot._event_processing_missions.add(mission_id)
+    try:
+        await interaction.response.defer(ephemeral=True)
+        result = await bot.event_store.approve_mission(mission_id)
+        if result is None:
+            await interaction.followup.send(
+                "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+            )
+            return
+
+        approved_mission, _player = result
+        await _update_log_message(bot, approved_mission, "Được Duyệt", view=None)
+        await _send_public_event_notice(
+            bot,
+            approved_mission,
+            status_label="Được Duyệt",
+            actor_name=str(interaction.user),
+        )
+        await interaction.followup.send(
+            f"✅ Đã duyệt nhiệm vụ cho **{approved_mission.character_name}** (+{approved_mission.points:g} điểm thi đua).",
+            ephemeral=True,
+        )
+    finally:
+        bot._event_processing_missions.discard(mission_id)
+
+
+async def _handle_reject_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    if not bot.is_event_manager(interaction.user):
+        await interaction.response.send_message(
+            "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có thể tương tác nút này.",
+            ephemeral=True,
+        )
+        return
+
+    mission = bot.event_store.find_mission_by_id(mission_id)
+    if mission is None:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+        )
+        return
+    if mission.status != "pending_review":
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này hiện không ở trạng thái **Đang chờ duyệt**.",
+            ephemeral=True,
+        )
+        return
+    if mission_id in bot._event_processing_missions:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đang được xử lý, vui lòng chờ giây lát.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.send_modal(RejectReasonModal(bot, mission_id))
+
+
+class DynamicEventButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"ev_(?P<action>approve|reject|supp|rejcancel|confirm|cancel):(?P<mission_id>[a-f0-9]+)",
+):
+    """Single-dispatch persistent button item for all mission interactions."""
+
+    def __init__(
+        self,
+        action: str,
+        mission_id: str,
+        *,
+        label: str | None = None,
+        emoji: str | None = None,
+        style: discord.ButtonStyle = discord.ButtonStyle.secondary,
+    ) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label=label or action,
+                emoji=emoji,
+                style=style,
+                custom_id=f"ev_{action}:{mission_id}",
+            )
+        )
+        self.action = action
+        self.mission_id = mission_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        _interaction: discord.Interaction,
+        _item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> "DynamicEventButton":
+        return cls(match.group("action"), match.group("mission_id"))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot: DiscordGeminiBot = interaction.client  # type: ignore[assignment]
+        if self.action == "approve":
+            await _handle_approve_mission(bot, self.mission_id, interaction)
+        elif self.action == "reject":
+            await _handle_reject_mission(bot, self.mission_id, interaction)
+        elif self.action == "supp":
+            await _handle_supplement_mission(bot, self.mission_id, interaction)
+        elif self.action == "rejcancel":
+            await _handle_rejected_cancel_mission(bot, self.mission_id, interaction)
+        elif self.action == "confirm":
+            await _handle_confirm_mission(bot, self.mission_id, interaction)
+        elif self.action == "cancel":
+            await _handle_cancel_mission(bot, self.mission_id, interaction)
+
+
+class MissionDecisionView(discord.ui.View):
+    """Ephemeral Confirm / Cancel buttons attached to a newly rolled mission."""
+
+    def __init__(
+        self,
+        bot: "DiscordGeminiBot",
+        mission_id: str,
+        *,
+        confirmed: bool = False,
+    ) -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.mission_id = mission_id
+
+        if not confirmed:
+            self.add_item(
+                DynamicEventButton(
+                    "confirm",
+                    mission_id,
+                    label="XÁC NHẬN",
+                    emoji="✅",
+                    style=discord.ButtonStyle.success,
+                )
+            )
+
+        self.add_item(
+            DynamicEventButton(
+                "cancel",
+                mission_id,
+                label="HỦY BỎ",
+                emoji="❌",
+                style=discord.ButtonStyle.danger,
+            )
+        )
+
+
+class RejectedActionView(discord.ui.View):
+    """Buttons on a rejected notice allowing the player to supplement proof or cancel."""
+
+    def __init__(self, bot: "DiscordGeminiBot", mission_id: str) -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.mission_id = mission_id
+
+        self.add_item(
+            DynamicEventButton(
+                "supp",
+                mission_id,
+                label="Bổ sung bằng chứng",
+                emoji="📎",
+                style=discord.ButtonStyle.primary,
+            )
+        )
+        self.add_item(
+            DynamicEventButton(
+                "rejcancel",
+                mission_id,
+                label="Hủy nhiệm vụ",
+                emoji="❌",
+                style=discord.ButtonStyle.danger,
+            )
+        )
+
+
+class ReviewMissionView(discord.ui.View):
+    """Manager-only Approve / Reject buttons posted under pending proof in #log-ai."""
+
+    def __init__(self, bot: "DiscordGeminiBot", mission_id: str) -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.mission_id = mission_id
+
+        self.add_item(
+            DynamicEventButton(
+                "approve",
+                mission_id,
+                label="DUYỆT",
+                emoji="✅",
+                style=discord.ButtonStyle.success,
+            )
+        )
+        self.add_item(
+            DynamicEventButton(
+                "reject",
+                mission_id,
+                label="KHÔNG DUYỆT",
+                emoji="❌",
+                style=discord.ButtonStyle.danger,
+            )
+        )
+
+
 class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận nhiệm vụ"):
     """Modal asking the player for their in-game character name (with underscore)."""
 
@@ -115,20 +517,29 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         store = self.bot.event_store
+        user_id = interaction.user.id
+
         if not store.is_event_open():
             await interaction.response.send_message(
                 "Sự kiện hiện đã kết thúc hoặc chưa được mở.", ephemeral=True
             )
             return
 
-        if store.get_active_mission(interaction.user.id) is not None:
+        if user_id in self.bot._event_rolling_users:
             await interaction.response.send_message(
-                "Bạn đang có nhiệm vụ chưa hoàn thành! Chỉ được nhận 1 nhiệm vụ mỗi lần.",
+                "Hệ thống đang quay nhiệm vụ cho bạn rồi, vui lòng đợi vài giây nhé!",
                 ephemeral=True,
             )
             return
 
-        cd = store.get_cooldown_remaining(interaction.user.id)
+        if store.get_active_mission(user_id) is not None:
+            await interaction.response.send_message(
+                "Bạn đang có nhiệm vụ chưa hoàn thành! Chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần — hãy hoàn thành (được duyệt) hoặc hủy nhiệm vụ hiện tại trước nhé.",
+                ephemeral=True,
+            )
+            return
+
+        cd = store.get_cooldown_remaining(user_id)
         if cd > 0:
             await interaction.response.send_message(
                 f"Bạn vừa hủy nhiệm vụ, vui lòng đợi thêm **{_format_cooldown(cd)}** để nhận nhiệm vụ mới.",
@@ -144,116 +555,34 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
             )
             return
 
-        tier_short = TIER_INFO[self.tier]["short"]
-        await interaction.response.send_message(
-            f"🎲 Đang quay ngẫu nhiên nhiệm vụ **{tier_short}** cho **{name}**...",
-            ephemeral=True,
-        )
-        await asyncio.sleep(2.5)
-
-        mission = await store.create_mission(
-            user_id=interaction.user.id,
-            discord_name=str(interaction.user),
-            character_name=name,
-            tier=self.tier,
-        )
-        points = store.get_player_points(name)
-        card = format_mission_card(mission, points, confirmed=False)
-        view = MissionDecisionView(self.bot, mission.mission_id, confirmed=False)
-        await interaction.edit_original_response(content=card, view=view)
-
-
-class MissionDecisionView(discord.ui.View):
-    """Ephemeral Confirm / Cancel buttons attached to a newly rolled mission."""
-
-    def __init__(
-        self,
-        bot: "DiscordGeminiBot",
-        mission_id: str,
-        *,
-        confirmed: bool = False,
-    ) -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
-        self.mission_id = mission_id
-
-        if not confirmed:
-            confirm_btn = discord.ui.Button(
-                label="XÁC NHẬN",
-                emoji="✅",
-                style=discord.ButtonStyle.success,
-                custom_id=f"ev_confirm:{mission_id}",
-            )
-            confirm_btn.callback = self._on_confirm
-            self.add_item(confirm_btn)
-
-        cancel_btn = discord.ui.Button(
-            label="HỦY BỎ",
-            emoji="❌",
-            style=discord.ButtonStyle.danger,
-            custom_id=f"ev_cancel:{mission_id}",
-        )
-        cancel_btn.callback = self._on_cancel
-        self.add_item(cancel_btn)
-
-    async def _on_confirm(self, interaction: discord.Interaction) -> None:
-        store = self.bot.event_store
-        mission = store.find_mission_by_id(self.mission_id)
-        if mission is None or mission.user_id != interaction.user.id:
+        self.bot._event_rolling_users.add(user_id)
+        try:
+            tier_short = TIER_INFO[self.tier]["short"]
             await interaction.response.send_message(
-                "Nhiệm vụ này không còn tồn tại hoặc không thuộc về bạn.", ephemeral=True
+                f"🎲 Đang quay ngẫu nhiên nhiệm vụ **{tier_short}** cho **{name}**...",
+                ephemeral=True,
             )
-            return
-        if mission.status != "offered":
-            await interaction.response.send_message(
-                "Nhiệm vụ này đã được xác nhận trước đó rồi.", ephemeral=True
-            )
-            return
+            await asyncio.sleep(2.5)
 
-        await interaction.response.defer(ephemeral=True)
-        points = store.get_player_points(mission.character_name)
-        log_msg_id: int | None = None
-        log_channel = await _fetch_text_channel(self.bot, self.bot.config.event_log_channel_id)
-        if log_channel is not None:
-            try:
-                mission.status = "accepted"
-                sent_log = await log_channel.send(
-                    format_log_card(mission, points, "Đã nhận và đang làm")
+            if store.get_active_mission(user_id) is not None or store.get_cooldown_remaining(user_id) > 0:
+                await interaction.edit_original_response(
+                    content="Bạn đang có nhiệm vụ hiện tại hoặc đang trong thời gian chờ 10 phút sau khi hủy.",
+                    view=None,
                 )
-                log_msg_id = sent_log.id
-            except (discord.Forbidden, discord.HTTPException):
-                logger.warning("Failed to post accepted mission to #log-ai")
+                return
 
-        await store.accept_mission(self.mission_id, log_message_id=log_msg_id)
-        confirmed_card = format_mission_card(mission, points, confirmed=True)
-        await interaction.edit_original_response(
-            content=confirmed_card,
-            view=MissionDecisionView(self.bot, self.mission_id, confirmed=True),
-        )
-
-    async def _on_cancel(self, interaction: discord.Interaction) -> None:
-        store = self.bot.event_store
-        mission = store.find_mission_by_id(self.mission_id)
-        if mission is None or mission.user_id != interaction.user.id:
-            await interaction.response.send_message(
-                "Nhiệm vụ này đã bị hủy hoặc không thuộc về bạn.", ephemeral=True
+            mission = await store.create_mission(
+                user_id=user_id,
+                discord_name=str(interaction.user),
+                character_name=name,
+                tier=self.tier,
             )
-            return
-
-        cancelled = await store.cancel_mission(interaction.user.id)
-        if cancelled and cancelled.log_message_id:
-            await _update_log_message(self.bot, cancelled, "Đã hủy", view=None)
-            await _send_public_event_notice(
-                self.bot,
-                cancelled,
-                status_label="Hủy nhiệm vụ",
-                actor_name=str(interaction.user),
-            )
-
-        await interaction.response.edit_message(
-            content="✅ **BẠN ĐÃ HỦY NHIỆM VỤ THÀNH CÔNG , ĐỢI 10 PHÚT SAU ĐỂ CÓ THỂ NHẬN NHIỆM VỤ KHÁC !**",
-            view=None,
-        )
+            points = store.get_player_points(name)
+            card = format_mission_card(mission, points, confirmed=False)
+            view = MissionDecisionView(self.bot, mission.mission_id, confirmed=False)
+            await interaction.edit_original_response(content=card, view=view)
+        finally:
+            self.bot._event_rolling_users.discard(user_id)
 
 
 class RejectReasonModal(discord.ui.Modal, title="Nhập lý do không duyệt nhiệm vụ"):
@@ -274,165 +603,36 @@ class RejectReasonModal(discord.ui.Modal, title="Nhập lý do không duyệt nh
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         store = self.bot.event_store
-        mission = await store.reject_mission(self.mission_id, self.reason.value)
-        if mission is None:
+        if self.mission_id in self.bot._event_processing_missions:
             await interaction.response.send_message(
-                "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+                "Đơn nhiệm vụ này đang được xử lý, vui lòng chờ giây lát.", ephemeral=True
             )
             return
 
-        await interaction.response.defer(ephemeral=True)
-        await _update_log_message(self.bot, mission, "Không duyệt", view=None)
-        await _send_public_event_notice(
-            self.bot,
-            mission,
-            status_label="Không duyệt",
-            actor_name=str(interaction.user),
-            reason=mission.reject_reason,
-            view=RejectedActionView(self.bot, mission.mission_id),
-        )
-        await interaction.followup.send(
-            f"Đã từ chối nhiệm vụ của **{mission.character_name}**.", ephemeral=True
-        )
+        self.bot._event_processing_missions.add(self.mission_id)
+        try:
+            await interaction.response.defer(ephemeral=True)
+            mission = await store.reject_mission(self.mission_id, self.reason.value)
+            if mission is None:
+                await interaction.followup.send(
+                    "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+                )
+                return
 
-
-class RejectedActionView(discord.ui.View):
-    """Buttons on a rejected notice allowing the player to supplement proof or cancel."""
-
-    def __init__(self, bot: "DiscordGeminiBot", mission_id: str) -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
-        self.mission_id = mission_id
-
-        supplement_btn = discord.ui.Button(
-            label="Bổ sung bằng chứng",
-            emoji="📎",
-            style=discord.ButtonStyle.primary,
-            custom_id=f"ev_supp:{mission_id}",
-        )
-        supplement_btn.callback = self._on_supplement
-        self.add_item(supplement_btn)
-
-        cancel_btn = discord.ui.Button(
-            label="Hủy nhiệm vụ",
-            emoji="❌",
-            style=discord.ButtonStyle.danger,
-            custom_id=f"ev_rejcancel:{mission_id}",
-        )
-        cancel_btn.callback = self._on_cancel
-        self.add_item(cancel_btn)
-
-    async def _on_supplement(self, interaction: discord.Interaction) -> None:
-        mission = self.bot.event_store.find_mission_by_id(self.mission_id)
-        if mission is None or mission.user_id != interaction.user.id:
-            await interaction.response.send_message(
-                "Chỉ thành viên nhận nhiệm vụ này mới có thể bổ sung bằng chứng.",
-                ephemeral=True,
-            )
-            return
-        await interaction.response.send_message(
-            "👉 Hãy dùng lệnh **`/nopanh`** và chọn ảnh bằng chứng bổ sung (tối đa 5 ảnh cùng lúc, chỉ mình bạn thấy). "
-            "Bot sẽ tự động cập nhật lại đơn sang **Đang chờ duyệt** trong kênh log!",
-            ephemeral=True,
-        )
-
-    async def _on_cancel(self, interaction: discord.Interaction) -> None:
-        mission = self.bot.event_store.find_mission_by_id(self.mission_id)
-        if mission is None or mission.user_id != interaction.user.id:
-            await interaction.response.send_message(
-                "Chỉ thành viên nhận nhiệm vụ này mới có thể hủy.", ephemeral=True
-            )
-            return
-
-        cancelled = await self.bot.event_store.cancel_mission(interaction.user.id)
-        if cancelled:
-            await _update_log_message(self.bot, cancelled, "Đã hủy", view=None)
-
-        await interaction.response.edit_message(
-            content=format_public_result(
+            await _update_log_message(self.bot, mission, "Không duyệt", view=None)
+            await _send_public_event_notice(
+                self.bot,
                 mission,
-                status_label="Hủy nhiệm vụ",
+                status_label="Không duyệt",
                 actor_name=str(interaction.user),
-            ),
-            view=None,
-        )
-        await interaction.followup.send(
-            "✅ **BẠN ĐÃ HỦY NHIỆM VỤ THÀNH CÔNG , ĐỢI 10 PHÚT SAU ĐỂ CÓ THỂ NHẬN NHIỆM VỤ KHÁC !**",
-            ephemeral=True,
-        )
-
-
-class ReviewMissionView(discord.ui.View):
-    """Manager-only Approve / Reject buttons posted under pending proof in #log-ai."""
-
-    def __init__(self, bot: "DiscordGeminiBot", mission_id: str) -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
-        self.mission_id = mission_id
-
-        approve_btn = discord.ui.Button(
-            label="DUYỆT",
-            emoji="✅",
-            style=discord.ButtonStyle.success,
-            custom_id=f"ev_approve:{mission_id}",
-        )
-        approve_btn.callback = self._on_approve
-        self.add_item(approve_btn)
-
-        reject_btn = discord.ui.Button(
-            label="KHÔNG DUYỆT",
-            emoji="❌",
-            style=discord.ButtonStyle.danger,
-            custom_id=f"ev_reject:{mission_id}",
-        )
-        reject_btn.callback = self._on_reject
-        self.add_item(reject_btn)
-
-    async def _on_approve(self, interaction: discord.Interaction) -> None:
-        if not self.bot.is_event_manager(interaction.user):
-            await interaction.response.send_message(
-                "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có thể duyệt nhiệm vụ.",
-                ephemeral=True,
+                reason=mission.reject_reason,
+                view=RejectedActionView(self.bot, mission.mission_id),
             )
-            return
-
-        result = await self.bot.event_store.approve_mission(self.mission_id)
-        if result is None:
-            await interaction.response.send_message(
-                "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
+            await interaction.followup.send(
+                f"Đã từ chối nhiệm vụ của **{mission.character_name}**.", ephemeral=True
             )
-            return
-
-        mission, _player = result
-        await interaction.response.defer(ephemeral=True)
-        await _update_log_message(self.bot, mission, "Được Duyệt", view=None)
-        await _send_public_event_notice(
-            self.bot,
-            mission,
-            status_label="Được Duyệt",
-            actor_name=str(interaction.user),
-        )
-        await interaction.followup.send(
-            f"✅ Đã duyệt nhiệm vụ cho **{mission.character_name}** (+{mission.points:g} điểm thi đua).",
-            ephemeral=True,
-        )
-
-    async def _on_reject(self, interaction: discord.Interaction) -> None:
-        if not self.bot.is_event_manager(interaction.user):
-            await interaction.response.send_message(
-                "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có thể tương tác nút này.",
-                ephemeral=True,
-            )
-            return
-
-        mission = self.bot.event_store.find_mission_by_id(self.mission_id)
-        if mission is None:
-            await interaction.response.send_message(
-                "Đơn nhiệm vụ này đã được xử lý hoặc bị hủy trước đó.", ephemeral=True
-            )
-            return
-
-        await interaction.response.send_modal(RejectReasonModal(self.bot, self.mission_id))
+        finally:
+            self.bot._event_processing_missions.discard(self.mission_id)
 
 
 class EventPanelView(discord.ui.View):
@@ -444,20 +644,46 @@ class EventPanelView(discord.ui.View):
 
     async def _open_modal(self, interaction: discord.Interaction, tier: str) -> None:
         store = self.bot.event_store
+        user_id = interaction.user.id
+
         if not store.is_event_open():
             await interaction.response.send_message(
                 "Sự kiện hiện đã kết thúc hoặc chưa mở.", ephemeral=True
             )
             return
 
-        if store.get_active_mission(interaction.user.id) is not None:
+        if user_id in self.bot._event_rolling_users:
             await interaction.response.send_message(
-                "Bạn đang có nhiệm vụ chưa hoàn thành! Chỉ được nhận 1 nhiệm vụ mỗi lần.",
+                "Hệ thống đang quay nhiệm vụ cho bạn rồi, vui lòng đợi vài giây nhé!",
                 ephemeral=True,
             )
             return
 
-        cd = store.get_cooldown_remaining(interaction.user.id)
+        existing = store.get_active_mission(user_id)
+        if existing is not None:
+            points = store.get_player_points(existing.character_name)
+            if existing.status == "offered":
+                card = format_mission_card(existing, points, confirmed=False)
+                await interaction.response.send_message(
+                    f"⚠️ Bạn đang có **1 nhiệm vụ chưa xác nhận**! Hãy bấm **XÁC NHẬN** hoặc **HỦY BỎ** (hủy sẽ chờ 10 phút) trước khi nhận nhiệm vụ mới:\n\n{card}",
+                    view=MissionDecisionView(self.bot, existing.mission_id, confirmed=False),
+                    ephemeral=True,
+                )
+            else:
+                status_text = {
+                    "accepted": "đang làm (hãy dùng `/nopanh` để nộp bằng chứng)",
+                    "pending_review": "đang chờ quản lí duyệt",
+                    "rejected": "bị không duyệt (hãy dùng `/nopanh` bổ sung ảnh hoặc bấm Hủy)",
+                }.get(existing.status, "chưa hoàn thành")
+                await interaction.response.send_message(
+                    f"⚠️ Bạn chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần! "
+                    f"Nhiệm vụ hiện tại của **{existing.character_name}** đang ở trạng thái **{status_text}**. "
+                    f"Hãy hoàn thành (được duyệt) để chọn nhiệm vụ mới.",
+                    ephemeral=True,
+                )
+            return
+
+        cd = store.get_cooldown_remaining(user_id)
         if cd > 0:
             await interaction.response.send_message(
                 f"Bạn vừa hủy nhiệm vụ, vui lòng đợi thêm **{_format_cooldown(cd)}** để nhận nhiệm vụ mới.",
@@ -499,44 +725,3 @@ class EventPanelView(discord.ui.View):
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
         await self._open_modal(interaction, "super_hard")
-
-
-class DynamicEventButton(
-    discord.ui.DynamicItem[discord.ui.Button],
-    template=r"ev_(?P<action>approve|reject|supp|rejcancel|confirm|cancel):(?P<mission_id>[a-f0-9]+)",
-):
-    """Handles dynamic mission button clicks cleanly even after bot restarts."""
-
-    def __init__(self, action: str, mission_id: str) -> None:
-        super().__init__(
-            discord.ui.Button(
-                label=action,
-                custom_id=f"ev_{action}:{mission_id}",
-            )
-        )
-        self.action = action
-        self.mission_id = mission_id
-
-    @classmethod
-    async def from_custom_id(
-        cls,
-        _interaction: discord.Interaction,
-        _item: discord.ui.Item,
-        match: re.Match[str],
-    ) -> "DynamicEventButton":
-        return cls(match.group("action"), match.group("mission_id"))
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        bot: DiscordGeminiBot = interaction.client  # type: ignore[assignment]
-        if self.action == "approve":
-            await ReviewMissionView(bot, self.mission_id)._on_approve(interaction)
-        elif self.action == "reject":
-            await ReviewMissionView(bot, self.mission_id)._on_reject(interaction)
-        elif self.action == "supp":
-            await RejectedActionView(bot, self.mission_id)._on_supplement(interaction)
-        elif self.action == "rejcancel":
-            await RejectedActionView(bot, self.mission_id)._on_cancel(interaction)
-        elif self.action == "confirm":
-            await MissionDecisionView(bot, self.mission_id)._on_confirm(interaction)
-        elif self.action == "cancel":
-            await MissionDecisionView(bot, self.mission_id)._on_cancel(interaction)

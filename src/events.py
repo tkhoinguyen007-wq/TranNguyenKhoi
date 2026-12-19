@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import random
@@ -140,6 +141,7 @@ class EventStore:
         self.players: dict[str, PlayerStats] = {}
         self.active_missions: dict[str, ActiveMission] = {}  # keyed by str(user_id)
         self.cooldowns: dict[str, float] = {}  # str(user_id) -> unix timestamp
+        self._save_lock = asyncio.Lock()
         self.load()
 
     @property
@@ -244,34 +246,35 @@ class EventStore:
 
     async def save(self) -> None:
         """Persist state locally and asynchronously push backup to GitHub Gist."""
-        self._save_local()
-        if not self.cloud_backup_enabled:
-            return
-        headers = {
-            "Authorization": f"Bearer {self.github_token}",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "discord-gemini-bot",
-        }
-        url = GIST_API_URL.format(gist_id=self.gist_id)
-        payload = {
-            "files": {
-                GIST_EVENT_FILENAME: {
-                    "content": json.dumps(self._serialize(), ensure_ascii=False, indent=2)
+        async with self._save_lock:
+            self._save_local()
+            if not self.cloud_backup_enabled:
+                return
+            headers = {
+                "Authorization": f"Bearer {self.github_token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "discord-gemini-bot",
+            }
+            url = GIST_API_URL.format(gist_id=self.gist_id)
+            payload = {
+                "files": {
+                    GIST_EVENT_FILENAME: {
+                        "content": json.dumps(self._serialize(), ensure_ascii=False, indent=2)
+                    }
                 }
             }
-        }
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.patch(
-                    url,
-                    headers=headers,
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=10),
-                ) as resp:
-                    if resp.status >= 400:
-                        logger.warning("GitHub Gist event save returned HTTP %s", resp.status)
-        except Exception:
-            logger.warning("Failed to save event store to GitHub Gist", exc_info=True)
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.patch(
+                        url,
+                        headers=headers,
+                        json=payload,
+                        timeout=aiohttp.ClientTimeout(total=10),
+                    ) as resp:
+                        if resp.status >= 400:
+                            logger.warning("GitHub Gist event save returned HTTP %s", resp.status)
+            except Exception:
+                logger.warning("Failed to save event store to GitHub Gist", exc_info=True)
 
     def is_event_open(self, now: datetime | None = None) -> bool:
         """Return True if the event is enabled and within its 3-day window."""
@@ -333,8 +336,14 @@ class EventStore:
         character_name: str,
         tier: str,
         now: datetime | None = None,
+        now_ts: float | None = None,
     ) -> ActiveMission:
         """Roll random tasks + reward for a tier and attach an offered mission."""
+        if str(user_id) in self.active_missions:
+            raise ValueError("User already has an active mission")
+        if self.get_cooldown_remaining(user_id, now_ts=now_ts) > 0:
+            raise ValueError("User is on cancel cooldown")
+
         info = TIER_INFO[tier]
         pool = MISSION_POOLS[tier]
         count = min(info["task_count"], len(pool))
@@ -399,7 +408,7 @@ class EventStore:
 
     async def approve_mission(self, mission_id: str) -> tuple[ActiveMission, PlayerStats] | None:
         mission = self.find_mission_by_id(mission_id)
-        if mission is None:
+        if mission is None or mission.status != "pending_review":
             return None
 
         key = normalize_player_key(mission.character_name)
@@ -425,7 +434,7 @@ class EventStore:
 
     async def reject_mission(self, mission_id: str, reason: str) -> ActiveMission | None:
         mission = self.find_mission_by_id(mission_id)
-        if mission is None:
+        if mission is None or mission.status != "pending_review":
             return None
         mission.status = "rejected"
         mission.reject_reason = reason.strip() or "Không đạt yêu cầu"
@@ -436,8 +445,17 @@ class EventStore:
         self,
         user_id: int,
         now_ts: float | None = None,
+        *,
+        mission_id: str | None = None,
     ) -> ActiveMission | None:
+        existing = self.active_missions.get(str(user_id))
+        if existing is None:
+            return None
+        if mission_id is not None and existing.mission_id != mission_id:
+            return None
         mission = self.active_missions.pop(str(user_id), None)
+        if mission is None:
+            return None
         current_ts = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
         self.cooldowns[str(user_id)] = current_ts + CANCEL_COOLDOWN_SECONDS
         await self.save()
