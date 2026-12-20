@@ -598,6 +598,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
 
 @pytest.mark.asyncio
 async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
     import discord
 
     config = BotConfig(
@@ -613,6 +614,8 @@ async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> No
         knowledge_file=tmp_path / "backfill.json",
     )
     bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+    bot_user = MagicMock(id=999999)
+    bot_user.mentioned_in = lambda msg: "<@999999>" in (getattr(msg, "content", "") or "")
 
     messages = [
         SimpleNamespace(
@@ -620,24 +623,35 @@ async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> No
             type=discord.MessageType.default,
             content="KPI mỗi ngày là 50 điểm.",
             embeds=[],
+            mention_everyone=False,
         ),
         SimpleNamespace(
             author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
             type=discord.MessageType.default,
-            content="dạy: Thứ 7 có sự kiện lúc 20h.",
+            content="Tin nhắn bình thường không tag bot không được tự lưu",
             embeds=[],
+            mention_everyone=False,
         ),
         SimpleNamespace(
             author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
             type=discord.MessageType.default,
-            content="xem kiến thức",
+            content="<@999999> dạy: Thứ 7 có sự kiện lúc 20h.",
             embeds=[],
+            mention_everyone=False,
+        ),
+        SimpleNamespace(
+            author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
+            type=discord.MessageType.default,
+            content="<@999999> xem kiến thức",
+            embeds=[],
+            mention_everyone=False,
         ),
         SimpleNamespace(
             author=SimpleNamespace(id=12, name="stranger", bot=False, roles=[]),
             type=discord.MessageType.default,
-            content="Tin nhắn không có quyền",
+            content="<@999999> Tin nhắn không có quyền",
             embeds=[],
+            mention_everyone=False,
         ),
     ]
 
@@ -648,16 +662,49 @@ async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> No
 
     bot.get_channel = lambda _cid: FakeChannel()  # type: ignore[method-assign]
 
-    restored = await bot._backfill_knowledge_channel()
-    assert restored == 2
-    entries = bot.knowledge_store.list_entries()
-    assert [e.content for e in entries] == [
-        "KPI mỗi ngày là 50 điểm.",
-        "Thứ 7 có sự kiện lúc 20h.",
-    ]
+    with patch.object(DiscordGeminiBot, "user", new_callable=PropertyMock, return_value=bot_user):
+        restored = await bot._backfill_knowledge_channel()
+        assert restored == 2
+        entries = bot.knowledge_store.list_entries()
+        assert [e.content for e in entries] == [
+            "KPI mỗi ngày là 50 điểm.",
+            "Thứ 7 có sự kiện lúc 20h.",
+        ]
 
-    # Should not duplicate or overwrite when store already has entries
-    assert await bot._backfill_knowledge_channel() == 0
+        # Should not duplicate or overwrite when store already has entries
+        assert await bot._backfill_knowledge_channel() == 0
+
+        # Live on_message in knowledge_channel_id: untagged message must NOT add knowledge
+        untagged_msg = SimpleNamespace(
+            author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
+            channel=SimpleNamespace(id=1572937441453539338),
+            type=discord.MessageType.default,
+            content="Chào mọi người ở kênh system ai",
+            attachments=[],
+            reference=None,
+            mention_everyone=False,
+            reply=AsyncMock(),
+        )
+        bot.process_commands = AsyncMock()  # type: ignore[method-assign]
+        await bot.on_message(untagged_msg)  # type: ignore[arg-type]
+        assert len(bot.knowledge_store.list_entries()) == 2
+        assert untagged_msg.reply.await_count == 0
+
+        # Live on_message in knowledge_channel_id: tagged message DOES update knowledge
+        tagged_msg = SimpleNamespace(
+            author=SimpleNamespace(id=11, name="_ngkhoi.9999", bot=False, roles=[]),
+            channel=SimpleNamespace(id=1572937441453539338),
+            type=discord.MessageType.default,
+            content="<@999999> Quy định mới: họp staff tối Chủ Nhật.",
+            attachments=[],
+            reference=None,
+            mention_everyone=False,
+            reply=AsyncMock(),
+        )
+        await bot.on_message(tagged_msg)  # type: ignore[arg-type]
+        assert len(bot.knowledge_store.list_entries()) == 3
+        assert bot.knowledge_store.list_entries()[-1].content == "Quy định mới: họp staff tối Chủ Nhật."
+        assert tagged_msg.reply.await_count == 1
 
 
 @pytest.mark.asyncio

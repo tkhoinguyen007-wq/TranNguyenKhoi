@@ -511,7 +511,12 @@ class DiscordGeminiBot(commands.Bot):
                     continue
 
                 content = ""
-                if is_knowledge_manager(msg.author, self.config):
+                is_msg_mentioned = (
+                    self.user is not None
+                    and not getattr(msg, "mention_everyone", False)
+                    and self.user.mentioned_in(msg)
+                )
+                if is_msg_mentioned and is_knowledge_manager(msg.author, self.config):
                     cleaned = (msg.content or "").strip()
                     if self.user is not None:
                         cleaned = strip_bot_mention(cleaned, self.user.id)
@@ -861,6 +866,9 @@ class DiscordGeminiBot(commands.Bot):
             and message.channel.id == self.config.knowledge_channel_id
         )
         if is_knowledge_channel:
+            if not is_mentioned:
+                await self.process_commands(message)
+                return
             if message.type not in (discord.MessageType.default, discord.MessageType.reply):
                 return
             if not is_knowledge_manager(message.author, self.config):
