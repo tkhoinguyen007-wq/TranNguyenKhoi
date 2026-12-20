@@ -459,9 +459,21 @@ class DiscordGeminiBot(commands.Bot):
             self._channel_backfilled = True
             await self._backfill_knowledge_channel()
 
+    def _is_bot_tagged(self, message: Any) -> bool:
+        """Return True if this bot is directly tagged in the message (excluding @everyone)."""
+        if self.user is None:
+            return False
+        if not getattr(message, "mention_everyone", False) and self.user.mentioned_in(message):
+            return True
+        bot_id = self.user.id
+        raw = extract_message_knowledge_text(message)
+        return f"<@{bot_id}>" in raw or f"<@!{bot_id}>" in raw
+
     async def _ingest_trusted_bot_message(self, message: Any) -> tuple[Any, bool] | None:
         """Ingest a message from a trusted bot, upserting nightly help tables in place."""
         raw_content = extract_message_knowledge_text(message)
+        if self.user is not None and raw_content:
+            raw_content = strip_bot_mention(raw_content, self.user.id)
         if not raw_content:
             return None
 
@@ -504,19 +516,16 @@ class DiscordGeminiBot(commands.Bot):
                     continue
 
                 if msg.author.bot:
-                    if is_trusted_knowledge_bot(msg.author, self.config):
+                    if self._is_bot_tagged(msg) and is_trusted_knowledge_bot(
+                        msg.author, self.config
+                    ):
                         ingested = await self._ingest_trusted_bot_message(msg)
                         if ingested is not None and not ingested[1]:
                             added += 1
                     continue
 
                 content = ""
-                is_msg_mentioned = (
-                    self.user is not None
-                    and not getattr(msg, "mention_everyone", False)
-                    and self.user.mentioned_in(msg)
-                )
-                if is_msg_mentioned and is_knowledge_manager(msg.author, self.config):
+                if self._is_bot_tagged(msg) and is_knowledge_manager(msg.author, self.config):
                     cleaned = (msg.content or "").strip()
                     if self.user is not None:
                         cleaned = strip_bot_mention(cleaned, self.user.id)
@@ -803,6 +812,7 @@ class DiscordGeminiBot(commands.Bot):
                 not is_dm
                 and self.config.knowledge_channel_id is not None
                 and message.channel.id == self.config.knowledge_channel_id
+                and self._is_bot_tagged(message)
                 and is_trusted_knowledge_bot(message.author, self.config)
             ):
                 ingested = await self._ingest_trusted_bot_message(message)

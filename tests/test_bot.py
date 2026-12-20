@@ -621,7 +621,14 @@ async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> No
         SimpleNamespace(
             author=SimpleNamespace(id=10, name="STAFF BOT", discriminator="3766", bot=True),
             type=discord.MessageType.default,
-            content="KPI mỗi ngày là 50 điểm.",
+            content="Tin nhắn STAFF BOT không tag bot không được tự lưu",
+            embeds=[],
+            mention_everyone=False,
+        ),
+        SimpleNamespace(
+            author=SimpleNamespace(id=10, name="STAFF BOT", discriminator="3766", bot=True),
+            type=discord.MessageType.default,
+            content="<@999999> KPI mỗi ngày là 50 điểm.",
             embeds=[],
             mention_everyone=False,
         ),
@@ -705,6 +712,35 @@ async def test_backfill_knowledge_channel_restores_valid_entries(tmp_path) -> No
         assert len(bot.knowledge_store.list_entries()) == 3
         assert bot.knowledge_store.list_entries()[-1].content == "Quy định mới: họp staff tối Chủ Nhật."
         assert tagged_msg.reply.await_count == 1
+
+        # Live on_message from STAFF BOT: untagged message must NOT add knowledge
+        untagged_staff_bot = SimpleNamespace(
+            author=SimpleNamespace(id=1572692030079893544, name="STAFF BOT", discriminator="3766", bot=True),
+            channel=SimpleNamespace(id=1572937441453539338),
+            type=discord.MessageType.default,
+            content="Tin nhắn tự động không tag bot",
+            embeds=[],
+            mention_everyone=False,
+            add_reaction=AsyncMock(),
+        )
+        await bot.on_message(untagged_staff_bot)  # type: ignore[arg-type]
+        assert len(bot.knowledge_store.list_entries()) == 3
+        assert untagged_staff_bot.add_reaction.await_count == 0
+
+        # Live on_message from STAFF BOT: tagged message DOES update knowledge
+        tagged_staff_bot = SimpleNamespace(
+            author=SimpleNamespace(id=1572692030079893544, name="STAFF BOT", discriminator="3766", bot=True),
+            channel=SimpleNamespace(id=1572937441453539338),
+            type=discord.MessageType.default,
+            content="<@999999> Thông báo mới từ STAFF BOT.",
+            embeds=[],
+            mention_everyone=False,
+            add_reaction=AsyncMock(),
+        )
+        await bot.on_message(tagged_staff_bot)  # type: ignore[arg-type]
+        assert len(bot.knowledge_store.list_entries()) == 4
+        assert bot.knowledge_store.list_entries()[-1].content == "Thông báo mới từ STAFF BOT."
+        assert tagged_staff_bot.add_reaction.await_count == 1
 
 
 @pytest.mark.asyncio
