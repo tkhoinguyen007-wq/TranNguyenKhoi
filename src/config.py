@@ -38,6 +38,7 @@ class BotConfig:
     event_file: Path = Path("data/events.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
+    gemini_display_model: str = "Gemini 4 Hydrogen"
 
     @classmethod
     def from_env(cls) -> "BotConfig":
@@ -47,9 +48,12 @@ class BotConfig:
         discord_token = os.getenv("DISCORD_TOKEN", "").strip()
         gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip() or None
         gemini_model = (
-            os.getenv("GEMINI_MODEL", "gemini-4-helium").strip() or "gemini-4-helium"
+            os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
         )
         fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or None
+        gemini_display_model = (
+            os.getenv("GEMINI_DISPLAY_MODEL", "Gemini 4 Hydrogen").strip() or "Gemini 4 Hydrogen"
+        )
 
         raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "high").strip().lower()
         thinking_level = None if raw_thinking in ("", "none", "default") else raw_thinking
@@ -148,4 +152,5 @@ class BotConfig:
             event_file=event_file,
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,
+            gemini_display_model=gemini_display_model,
         )

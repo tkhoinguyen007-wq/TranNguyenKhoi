@@ -6,7 +6,8 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -43,7 +44,7 @@ from src.utils import split_message
 
 logger = logging.getLogger(__name__)
 
-STREAM_EDIT_INTERVAL_SECONDS = 0.8
+STREAM_EDIT_INTERVAL_SECONDS = 1.5
 STREAM_TYPING_INDICATOR = " ..."
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB per image/PDF
 MAX_TEXT_FILE_BYTES = 512 * 1024  # 512 KB per text/code file
@@ -86,6 +87,26 @@ EXTENSION_TO_MIME = {
 _DM_ADD_RE = re.compile(r"^(?:!teach|dạy:|nhớ:|cập nhật:)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _DM_LIST_RE = re.compile(r"^(?:!knowledge|xem kiến thức|kiến thức)$", re.IGNORECASE)
 _DM_REMOVE_RE = re.compile(r"^(?:!forget|quên:|xóa kiến thức)\s*(.*)$", re.IGNORECASE)
+
+
+@asynccontextmanager
+async def _safe_typing(channel: Any) -> AsyncIterator[None]:
+    """Trigger Discord typing indicator without letting transient 429/HTTP errors abort replies."""
+    typing_cm = channel.typing()
+    entered = False
+    try:
+        await typing_cm.__aenter__()
+        entered = True
+    except (discord.HTTPException, OSError):
+        logger.warning("Skipping typing indicator due to Discord HTTP/network error")
+    try:
+        yield
+    finally:
+        if entered:
+            try:
+                await typing_cm.__aexit__(None, None, None)
+            except (discord.HTTPException, OSError):
+                pass
 
 
 def make_session_key(channel_id: int, user_id: int) -> str:
@@ -398,7 +419,7 @@ class DiscordGeminiBot(commands.Bot):
             "latency_ms": latency_ms,
             "uptime": format_uptime(self.started_at),
             "ai_enabled": self.ai_service.is_configured,
-            "model": self.config.gemini_model,
+            "model": self.config.gemini_display_model,
             "thinking_level": self.config.thinking_level or "default",
             "ai_chat_channel_id": self.config.ai_chat_channel_id,
             "knowledge_count": len(self.knowledge_store.list_entries()),
@@ -977,7 +998,7 @@ class DiscordGeminiBot(commands.Bot):
 
         session_key = make_session_key(message.channel.id, message.author.id)
         try:
-            async with message.channel.typing():
+            async with _safe_typing(message.channel):
                 await self._stream_reply(
                     session_key=session_key,
                     prompt=prompt,
@@ -987,13 +1008,19 @@ class DiscordGeminiBot(commands.Bot):
                     send_extra=lambda text: message.channel.send(text),
                 )
         except GeminiNotConfiguredError as exc:
-            await message.reply(str(exc), mention_author=False)
+            try:
+                await message.reply(str(exc), mention_author=False)
+            except discord.HTTPException:
+                logger.warning("Failed to send GeminiNotConfiguredError reply for message %s", message.id)
         except Exception:
             logger.exception("Failed to generate Gemini response for message %s", message.id)
-            await message.reply(
-                "Xin lỗi, mình gặp lỗi khi gọi Gemini AI. Vui lòng thử lại sau ít phút.",
-                mention_author=False,
-            )
+            try:
+                await message.reply(
+                    "Xin lỗi, mình gặp lỗi khi gọi Gemini AI. Vui lòng thử lại sau ít phút.",
+                    mention_author=False,
+                )
+            except discord.HTTPException:
+                logger.warning("Failed to send error fallback reply for message %s", message.id)
 
     def _register_commands(self) -> None:
         """Attach slash commands to the bot's CommandTree."""
@@ -1065,7 +1092,7 @@ class DiscordGeminiBot(commands.Bot):
             embed.add_field(name="Uptime", value=format_uptime(self.started_at), inline=True)
             embed.add_field(name="Số server", value=str(len(self.guilds)), inline=True)
             embed.add_field(name="Gemini AI", value=ai_status, inline=True)
-            embed.add_field(name="Model", value=f"`{self.config.gemini_model}`", inline=True)
+            embed.add_field(name="Model", value=f"`{self.config.gemini_display_model}`", inline=True)
             embed.add_field(
                 name="Thinking",
                 value=f"`{self.config.thinking_level or 'default'}`",

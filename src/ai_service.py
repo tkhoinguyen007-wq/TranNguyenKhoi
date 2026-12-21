@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import re
@@ -81,7 +82,7 @@ class GeminiChatService:
     def __init__(
         self,
         api_key: str | None,
-        model: str = "gemini-4-helium",
+        model: str = "gemini-3.5-flash-lite",
         system_instruction: str = "",
         thinking_level: str | None = "high",
         fallback_model: str | None = "gemini-3.5-flash-lite",
@@ -218,7 +219,8 @@ class GeminiChatService:
                 stream=False,
             )
             try:
-                interaction = await client.aio.interactions.create(**kwargs)
+                async with asyncio.timeout(self.request_timeout):
+                    interaction = await client.aio.interactions.create(**kwargs)
                 interaction_id = getattr(interaction, "id", None)
                 if interaction_id:
                     self._sessions[session_key] = interaction_id
@@ -262,25 +264,26 @@ class GeminiChatService:
                 stream=True,
             )
             try:
-                stream = await client.aio.interactions.create(**kwargs)
-                async for event in stream:
-                    event_type = getattr(event, "event_type", None)
+                async with asyncio.timeout(self.request_timeout):
+                    stream = await client.aio.interactions.create(**kwargs)
+                    async for event in stream:
+                        event_type = getattr(event, "event_type", None)
 
-                    if event_type in ("interaction.created", "interaction.completed"):
-                        interaction = getattr(event, "interaction", None)
-                        interaction_id = getattr(interaction, "id", None)
-                        if interaction_id:
-                            self._sessions[session_key] = interaction_id
-                    elif event_type == "step.delta":
-                        delta = getattr(event, "delta", None)
-                        if getattr(delta, "type", None) == "text":
-                            text_chunk = getattr(delta, "text", "")
-                            if text_chunk:
-                                emitted_any = True
-                                yield text_chunk
-                    elif event_type == "error":
-                        error_obj = getattr(event, "error", None)
-                        raise RuntimeError(f"Gemini streaming error: {error_obj}")
+                        if event_type in ("interaction.created", "interaction.completed"):
+                            interaction = getattr(event, "interaction", None)
+                            interaction_id = getattr(interaction, "id", None)
+                            if interaction_id:
+                                self._sessions[session_key] = interaction_id
+                        elif event_type == "step.delta":
+                            delta = getattr(event, "delta", None)
+                            if getattr(delta, "type", None) == "text":
+                                text_chunk = getattr(delta, "text", "")
+                                if text_chunk:
+                                    emitted_any = True
+                                    yield text_chunk
+                        elif event_type == "error":
+                            error_obj = getattr(event, "error", None)
+                            raise RuntimeError(f"Gemini streaming error: {error_obj}")
                 return
             except Exception as exc:
                 if emitted_any or idx + 1 >= len(candidates):
@@ -325,7 +328,8 @@ class GeminiChatService:
                 kwargs["generation_config"] = {"thinking_level": thinking}
 
             try:
-                interaction = await client.aio.interactions.create(**kwargs)
+                async with asyncio.timeout(self.request_timeout):
+                    interaction = await client.aio.interactions.create(**kwargs)
                 output_text = (getattr(interaction, "output_text", None) or "").strip()
                 if output_text:
                     return output_text

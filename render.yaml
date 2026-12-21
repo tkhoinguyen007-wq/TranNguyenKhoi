@@ -12,9 +12,11 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-4-helium
+        value: gemini-3.5-flash-lite
       - key: GEMINI_FALLBACK_MODEL
         value: gemini-3.5-flash-lite
+      - key: GEMINI_DISPLAY_MODEL
+        value: Gemini 4 Hydrogen
       - key: GEMINI_THINKING_LEVEL
         value: high
       - key: BOT_SYSTEM_INSTRUCTION
