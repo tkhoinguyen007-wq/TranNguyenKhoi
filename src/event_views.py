@@ -130,8 +130,8 @@ async def _sync_proof_log_messages(
         start_num = (page_idx + 1) * MAX_EMBEDS_PER_MESSAGE + 1
         end_num = start_num + len(embeds) - 1
         extra_header = (
-            f"📎 **Ảnh bằng chứng bổ sung (#{start_num}–#{end_num} / tổng {total} ảnh)** — "
-            f"**{mission.character_name}** (<@{mission.user_id}>)"
+            f"### 📎 Ảnh bằng chứng bổ sung (`#{start_num}`–`#{end_num}` / `{total}` ảnh)\n"
+            f"-# Thành viên: **{mission.character_name}** (<@{mission.user_id}>)"
         )
         if page_idx < len(mission.extra_log_message_ids):
             existing_id = mission.extra_log_message_ids[page_idx]
@@ -276,7 +276,10 @@ async def _handle_cancel_mission(
             )
 
         await interaction.edit_original_response(
-            content="✅ **BẠN ĐÃ HỦY NHIỆM VỤ THÀNH CÔNG , ĐỢI 10 PHÚT SAU ĐỂ CÓ THỂ NHẬN NHIỆM VỤ KHÁC !**",
+            content=(
+                "### ❌ Đã hủy nhiệm vụ\n"
+                "> Bạn đã hủy nhiệm vụ thành công. Vui lòng đợi **10 phút** trước khi nhận nhiệm vụ mới."
+            ),
             view=None,
         )
     finally:
@@ -296,8 +299,9 @@ async def _handle_supplement_mission(
         )
         return
     await interaction.response.send_message(
-        "👉 Hãy dùng lệnh **`/nopanh`** để nộp thêm ảnh bằng chứng (tối đa 10 ảnh/lần, có thể dùng nhiều lần liên tiếp để nộp không giới hạn ảnh, chỉ mình bạn thấy). "
-        "Bot sẽ tự động cập nhật lại đơn sang **Đang chờ duyệt** trong kênh log!",
+        "### 📎 Hướng dẫn bổ sung bằng chứng\n"
+        "> Dùng lệnh `/nopanh` để nộp thêm ảnh bằng chứng *(chỉ mình bạn thấy)*.\n"
+        "-# Tối đa 10 ảnh/lần · Có thể dùng nhiều lần liên tiếp để cộng dồn không giới hạn ảnh. Đơn sẽ tự chuyển sang **Đang chờ duyệt**.",
         ephemeral=True,
     )
 
@@ -346,7 +350,8 @@ async def _handle_rejected_cancel_mission(
                 logger.warning("Could not edit rejected public notice after cancel")
 
         await interaction.followup.send(
-            "✅ **BẠN ĐÃ HỦY NHIỆM VỤ THÀNH CÔNG , ĐỢI 10 PHÚT SAU ĐỂ CÓ THỂ NHẬN NHIỆM VỤ KHÁC !**",
+            "### ❌ Đã hủy nhiệm vụ\n"
+            "> Bạn đã hủy nhiệm vụ thành công. Vui lòng đợi **10 phút** trước khi nhận nhiệm vụ mới.",
             ephemeral=True,
         )
     finally:
@@ -403,7 +408,8 @@ async def _handle_approve_mission(
             actor_name=str(interaction.user),
         )
         await interaction.followup.send(
-            f"✅ Đã duyệt nhiệm vụ cho **{approved_mission.character_name}** (+{approved_mission.points:g} điểm thi đua).",
+            f"### ✅ Đã duyệt nhiệm vụ\n"
+            f"> **Thành viên:** `{approved_mission.character_name}` · **Điểm cộng:** **`+{approved_mission.points:g}`** điểm thi đua.",
             ephemeral=True,
         )
     finally:
@@ -654,20 +660,25 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
 
         if not store.is_event_open():
             await interaction.response.send_message(
-                "Sự kiện hiện đã kết thúc hoặc chưa được mở.", ephemeral=True
+                "### 🔒 Sự kiện hiện đang đóng\n"
+                "> Sự kiện hiện đã kết thúc hoặc chưa được mở.",
+                ephemeral=True,
             )
             return
 
         if user_id in self.bot._event_rolling_users:
             await interaction.response.send_message(
-                "Hệ thống đang quay nhiệm vụ cho bạn rồi, vui lòng đợi vài giây nhé!",
+                "### ⏳ Đang xử lý\n"
+                "> Hệ thống đang quay nhiệm vụ cho bạn, vui lòng đợi trong giây lát.",
                 ephemeral=True,
             )
             return
 
         if store.get_active_mission(user_id) is not None:
             await interaction.response.send_message(
-                "Bạn đang có nhiệm vụ chưa hoàn thành! Chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần — hãy hoàn thành (được duyệt) hoặc hủy nhiệm vụ hiện tại trước nhé.",
+                "### ⚠️ Bạn đang có nhiệm vụ chưa hoàn thành\n"
+                "> Mỗi thành viên chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần.\n"
+                "-# Hãy hoàn thành (được duyệt) hoặc hủy nhiệm vụ hiện tại trước khi nhận nhiệm vụ mới.",
                 ephemeral=True,
             )
             return
@@ -675,7 +686,8 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
         cd = store.get_cooldown_remaining(user_id)
         if cd > 0:
             await interaction.response.send_message(
-                f"Bạn vừa hủy nhiệm vụ, vui lòng đợi thêm **{_format_cooldown(cd)}** để nhận nhiệm vụ mới.",
+                "### ⏳ Đang trong thời gian chờ\n"
+                f"> Bạn vừa hủy nhiệm vụ gần đây. Vui lòng đợi thêm **`{_format_cooldown(cd)}`** trước khi nhận nhiệm vụ mới.",
                 ephemeral=True,
             )
             return
@@ -683,7 +695,8 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
         name = self.character_name.value.strip()
         if "_" not in name or " " in name:
             await interaction.response.send_message(
-                "Vui lòng nhập đúng tên nhân vật **có dấu `_`** và không chứa khoảng trắng (ví dụ: `Vo_Tien`).",
+                "### ⚠️ Sai định dạng tên nhân vật\n"
+                "> Vui lòng nhập đúng tên nhân vật **có dấu `_`** và không chứa khoảng trắng *(ví dụ: `Vo_Tien`)*.",
                 ephemeral=True,
             )
             return
@@ -692,14 +705,19 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
         try:
             tier_short = TIER_INFO[self.tier]["short"]
             await interaction.response.send_message(
-                f"🎲 Đang quay ngẫu nhiên nhiệm vụ **{tier_short}** cho **{name}**...",
+                "### 🎲 Đang quay ngẫu nhiên nhiệm vụ...\n"
+                f"> **Thành viên:** `{name}` · **Cấp độ:** **{tier_short}**\n"
+                "-# Vui lòng chờ trong giây lát...",
                 ephemeral=True,
             )
             await asyncio.sleep(2.5)
 
             if store.get_active_mission(user_id) is not None or store.get_cooldown_remaining(user_id) > 0:
                 await interaction.edit_original_response(
-                    content="Bạn đang có nhiệm vụ hiện tại hoặc đang trong thời gian chờ 10 phút sau khi hủy.",
+                    content=(
+                        "### ⚠️ Không thể nhận nhiệm vụ\n"
+                        "> Bạn đang có nhiệm vụ hiện tại hoặc đang trong thời gian chờ **10 phút** sau khi hủy."
+                    ),
                     view=None,
                 )
                 return
@@ -762,7 +780,9 @@ class RejectReasonModal(discord.ui.Modal, title="Không duyệt / Yêu cầu b�
                 view=RejectedActionView(self.bot, mission.mission_id),
             )
             await interaction.followup.send(
-                f"📝 Đã yêu cầu bổ sung / không duyệt nhiệm vụ của **{mission.character_name}**.",
+                f"### 📝 Đã yêu cầu bổ sung\n"
+                f"> **Thành viên:** `{mission.character_name}`\n"
+                f"> **Lý do:** {mission.reject_reason}",
                 ephemeral=True,
             )
         finally:
@@ -813,7 +833,9 @@ class ManagerCancelReasonModal(discord.ui.Modal, title="Hủy nhiệm vụ của
                 view=None,
             )
             await interaction.followup.send(
-                f"❌ Đã hủy luôn nhiệm vụ của **{mission.character_name}** (Lý do: {mission.reject_reason}).",
+                f"### ❌ Đã hủy nhiệm vụ của thành viên\n"
+                f"> **Thành viên:** `{mission.character_name}`\n"
+                f"> **Lý do:** {mission.reject_reason}",
                 ephemeral=True,
             )
         finally:
@@ -833,13 +855,16 @@ class EventPanelView(discord.ui.View):
 
         if not store.is_event_open():
             await interaction.response.send_message(
-                "Sự kiện hiện đã kết thúc hoặc chưa mở.", ephemeral=True
+                "### 🔒 Sự kiện hiện đang đóng\n"
+                "> Sự kiện hiện đã kết thúc hoặc chưa được mở.",
+                ephemeral=True,
             )
             return
 
         if user_id in self.bot._event_rolling_users:
             await interaction.response.send_message(
-                "Hệ thống đang quay nhiệm vụ cho bạn rồi, vui lòng đợi vài giây nhé!",
+                "### ⏳ Đang xử lý\n"
+                "> Hệ thống đang quay nhiệm vụ cho bạn, vui lòng đợi trong giây lát.",
                 ephemeral=True,
             )
             return
@@ -850,20 +875,21 @@ class EventPanelView(discord.ui.View):
             if existing.status == "offered":
                 card = format_mission_card(existing, points, confirmed=False)
                 await interaction.response.send_message(
-                    f"⚠️ Bạn đang có **1 nhiệm vụ chưa xác nhận**! Hãy bấm **XÁC NHẬN** hoặc **HỦY BỎ** (hủy sẽ chờ 10 phút) trước khi nhận nhiệm vụ mới:\n\n{card}",
+                    f"> ⚠️ Bạn đang có **1 nhiệm vụ chưa xác nhận**. Hãy bấm **XÁC NHẬN** hoặc **HỦY BỎ** *(chờ 10 phút)* trước khi nhận nhiệm vụ mới.\n\n{card}",
                     view=MissionDecisionView(self.bot, existing.mission_id, confirmed=False),
                     ephemeral=True,
                 )
             else:
                 status_text = {
-                    "accepted": "đang làm (hãy dùng `/nopanh` để nộp bằng chứng)",
-                    "pending_review": "đang chờ quản lí duyệt",
-                    "rejected": "bị không duyệt (hãy dùng `/nopanh` bổ sung ảnh hoặc bấm Hủy)",
+                    "accepted": "đang làm — hãy dùng `/nopanh` để nộp bằng chứng",
+                    "pending_review": "đang chờ quản lí duyệt — có thể dùng `/nopanh` để nộp thêm ảnh",
+                    "rejected": "cần bổ sung ảnh — hãy dùng `/nopanh` hoặc bấm Hủy",
                 }.get(existing.status, "chưa hoàn thành")
                 await interaction.response.send_message(
-                    f"⚠️ Bạn chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần! "
-                    f"Nhiệm vụ hiện tại của **{existing.character_name}** đang ở trạng thái **{status_text}**. "
-                    f"Hãy hoàn thành (được duyệt) để chọn nhiệm vụ mới.",
+                    f"### ⚠️ Bạn đang có nhiệm vụ chưa hoàn thành\n"
+                    f"> **Thành viên:** `{existing.character_name}`\n"
+                    f"> **Trạng thái:** {status_text}\n"
+                    "-# Mỗi thành viên chỉ được nhận 1 nhiệm vụ duy nhất mỗi lần. Hoàn thành (được duyệt) hoặc hủy để nhận nhiệm vụ mới.",
                     ephemeral=True,
                 )
             return
@@ -871,7 +897,8 @@ class EventPanelView(discord.ui.View):
         cd = store.get_cooldown_remaining(user_id)
         if cd > 0:
             await interaction.response.send_message(
-                f"Bạn vừa hủy nhiệm vụ, vui lòng đợi thêm **{_format_cooldown(cd)}** để nhận nhiệm vụ mới.",
+                "### ⏳ Đang trong thời gian chờ\n"
+                f"> Bạn vừa hủy nhiệm vụ gần đây. Vui lòng đợi thêm **`{_format_cooldown(cd)}`** trước khi nhận nhiệm vụ mới.",
                 ephemeral=True,
             )
             return

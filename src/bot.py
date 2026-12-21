@@ -824,7 +824,9 @@ class DiscordGeminiBot(commands.Bot):
                 self._pending_event_close.pop(close_key, None)
                 cleared_rewards = await self.event_store.close_event()
                 await message.reply(
-                    f"✅ Đã đóng sự kiện! Đã xóa **{cleared_rewards}** dữ liệu phần thưởng và giữ nguyên toàn bộ **Điểm thi đua** của các thành viên.",
+                    "### ✅ Đã đóng sự kiện\n"
+                    f"> Đã xóa **`{cleared_rewards}`** dữ liệu phần thưởng của đợt sự kiện.\n"
+                    "-# Toàn bộ **Điểm thi đua** của các thành viên vẫn được giữ nguyên.",
                     mention_author=False,
                 )
                 return
@@ -1265,7 +1267,9 @@ class DiscordGeminiBot(commands.Bot):
                 announcement = format_event_announcement(started_at, ends_at)
                 await event_channel.send(content=announcement, view=EventPanelView(self))
                 await interaction.followup.send(
-                    f"✅ Đã bật sự kiện trong 3 ngày (đến **{ends_at.strftime('00H00 %d/%m/%Y')}**) và gửi bảng nhận nhiệm vụ vào <#{event_channel.id}>!",
+                    "### ✅ Đã mở sự kiện thành công\n"
+                    f"> **Thời hạn:** Đến `{ends_at.strftime('00H00 %d/%m/%Y')}` *(3 ngày)*\n"
+                    f"> **Kênh đăng tải:** <#{event_channel.id}>",
                     ephemeral=True,
                 )
                 return
@@ -1275,9 +1279,10 @@ class DiscordGeminiBot(commands.Bot):
                 time.monotonic() + 60.0
             )
             await interaction.response.send_message(
-                "Chắc là bạn muốn đóng sự kiện ? Đã trao quà hết chưa ? "
-                "Nếu rồi thì chat **`DONE`** ngay tại kênh này trong vòng 60 giây "
-                "*(sau khi chat `DONE`, bot sẽ xóa các dữ liệu về phần thưởng và chỉ giữ lại Điểm thi đua)*.",
+                "### ⚠️ Xác nhận đóng sự kiện\n"
+                "> Bạn chắc chắn muốn đóng sự kiện và đã trao quà đầy đủ chưa?\n"
+                "> Nếu đã sẵn sàng, hãy nhắn **`DONE`** ngay tại kênh này trong vòng **60 giây**.\n"
+                "-# Sau khi xác nhận, bot sẽ xóa dữ liệu phần thưởng của đợt này và giữ nguyên toàn bộ Điểm thi đua.",
             )
 
         @self.tree.command(
@@ -1354,9 +1359,11 @@ class DiscordGeminiBot(commands.Bot):
                 await _sync_proof_log_messages(self, updated, "Đang chờ duyệt", view=review_view)
 
                 await interaction.followup.send(
-                    f"✅ Đã nộp **{len(valid_urls)} ảnh** bằng chứng cho **{updated.character_name}** "
-                    f"(tổng cộng **{len(updated.proof_urls)} ảnh**)! "
-                    f"Đơn của bạn đang ở trạng thái **Đang chờ duyệt** — bạn vẫn có thể dùng tiếp `/nopanh` nếu cần nộp thêm ảnh.",
+                    "### ✅ Đã nộp ảnh bằng chứng\n"
+                    f"> **Thành viên:** `{updated.character_name}`\n"
+                    f"> **Vừa nộp:** **{len(valid_urls)} ảnh** · **Tổng cộng:** **{len(updated.proof_urls)} ảnh**\n"
+                    "> **Trạng thái:** **Đang chờ duyệt**\n"
+                    "-# Bạn vẫn có thể gọi tiếp `/nopanh` nếu cần nộp thêm ảnh bổ sung.",
                     ephemeral=True,
                 )
             finally:
@@ -1376,10 +1383,10 @@ class DiscordGeminiBot(commands.Bot):
 
             lines = []
             for rank, player in enumerate(leaderboard[:25], 1):
-                medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"#{rank}")
+                medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"`#{rank}`")
                 lines.append(
-                    f"{medal} **{player.name}** — **{format_points(player.points)} điểm** "
-                    f"*(Dễ: {player.easy_count} | Khó: {player.hard_count} | Siêu khó: {player.super_hard_count})*"
+                    f"{medal} **{player.name}** — **`{format_points(player.points)} điểm`**\n"
+                    f"-# Dễ: {player.easy_count} · Khó: {player.hard_count} · Siêu khó: {player.super_hard_count}"
                 )
             embed = discord.Embed(
                 title="🏆 BẢNG XẾP HẠNG ĐIỂM THI ĐUA SỰ KIỆN",
@@ -1387,6 +1394,7 @@ class DiscordGeminiBot(commands.Bot):
                 color=discord.Color.gold(),
                 timestamp=datetime.now(timezone.utc),
             )
+            embed.set_footer(text=f"Hiển thị Top {min(len(leaderboard), 25)} / {len(leaderboard)} thành viên")
             await interaction.response.send_message(embed=embed)
 
         @self.tree.command(
@@ -1411,10 +1419,14 @@ class DiscordGeminiBot(commands.Bot):
                     for name, cnt in reward_counts.items()
                 )
                 lines.append(
-                    f"- **{player.name}** ({format_points(player.points)} điểm): {reward_str}"
+                    f"- **{player.name}** (`{format_points(player.points)} điểm`): {reward_str}"
                 )
 
-            full_text = "**🎁 DANH SÁCH PHẦN THƯỞNG SỰ KIỆN**\n" + "\n".join(lines)
+            full_text = (
+                "## 🎁 DANH SÁCH PHẦN THƯỞNG SỰ KIỆN\n"
+                + "\n".join(lines)
+                + f"\n\n-# Tổng cộng {len(rewarded)} thành viên có phần thưởng trong đợt sự kiện này."
+            )
             chunks = split_message(full_text)
             await interaction.response.send_message(chunks[0])
             for extra in chunks[1:]:

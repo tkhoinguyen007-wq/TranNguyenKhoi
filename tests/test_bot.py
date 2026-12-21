@@ -1063,9 +1063,8 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     assert cancelled_by_mgr.reject_reason == "Ảnh chụp không hợp lệ"
     assert store.get_active_mission(601) is None
     assert store.get_cooldown_remaining(601, now_ts=6300.0) == 300
-    assert "Lý do hủy : Ảnh chụp không hợp lệ" in format_log_card(
-        cancelled_by_mgr, 0.0, "Hủy nhiệm vụ"
-    )
+    log_text = format_log_card(cancelled_by_mgr, 0.0, "Hủy nhiệm vụ")
+    assert "**Lý do hủy:** Ảnh chụp không hợp lệ" in log_text
 
 
 @pytest.mark.asyncio

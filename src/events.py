@@ -494,24 +494,21 @@ class EventStore:
 
 
 def format_event_announcement(started_at: datetime, ends_at: datetime) -> str:
-    """Format the event opening announcement for #nhan-nv-su-kien."""
+    """Format the event opening announcement for #nhan-nv-su-kien using Discord Markdown."""
     start_str = started_at.strftime("%d/%m/%Y")
     end_str = ends_at.strftime("00H00 %d/%m/%Y")
     return (
-        "**NHẬN NHIỆM VỤ CÀY SỰ KIỆN**\n\n"
-        f"**Bắt đầu từ :** {start_str}\n"
-        f"**Đến :** {end_str}\n"
-        "**1. Nhiệm vụ dễ :** Mức độ nhiệm vụ nhẹ hoàn thành nhanh được ( 3 - 5 phút )\n"
-        "**2. Nhiệm vụ khó :** Mức độ nhiệm vụ vừa phải , có thể hoàn thành nhưng không nhanh ( 10 - 45 phút )\n"
-        "**3. Nhiệm vụ siêu khó :** Mức độ khó , có thể hoàn thành trong 1 ngày ( 1 - 2 tiếng )\n\n"
-        "**Note :**\n"
-        "- Khi hoàn thành nhiệm vụ dễ , được cộng 0.5 điểm thi đua để xét top.\n"
-        "- Khi hoàn thành nhiệm vụ khó , được cộng 2 điểm thi đua để xét top.\n"
-        "- Khi hoàn thành nhiệm vụ siêu khó , được cộng 6 điểm thi đua để xét top.\n\n"
-        "**Lưu ý :**\n"
-        "- CHỈ ĐƯỢC NHẬN 1 NHIỆM VỤ 1 LẦN , NẾU HỦY NHIỆM VỤ , 10 PHÚT SAU MỚI CÓ THỂ NHẬN NHIỆM VỤ MỚI\n"
-        "- PHẢI NHẬP ĐÚNG TÊN KHI NHẬN NHIỆM VỤ TRÁNH GẶP LỖI HAY KHÔNG TÍNH NHIỆM VỤ\n"
-        "- NHIỆM VỤ XÁC THỰC BẰNG HÌNH ẢNH , CHO NÊN PHẢI RÕ NÉT ( KHÔNG CẦN /TIME CHỈ CẦN ẢNH CÓ THỜI GIAN VÀ NGÀY , NĂM LÀ ĐƯỢC )"
+        "# 🏆 SỰ KIỆN CÀY NHIỆM VỤ\n"
+        f"> **Thời gian:** `{start_str}` → `{end_str}`\n\n"
+        "### 📌 Cấp độ nhiệm vụ & Điểm thi đua\n"
+        "1. **Nhiệm vụ Dễ** — Nhẹ, hoàn thành nhanh *(3–5 phút)* · **`+0.5 điểm`**\n"
+        "2. **Nhiệm vụ Khó** — Vừa phải *(10–45 phút)* · **`+2 điểm`**\n"
+        "3. **Nhiệm vụ Siêu khó** — Độ khó cao *(1–2 tiếng)* · **`+6 điểm`**\n\n"
+        "### ⚠️ Lưu ý quan trọng\n"
+        "- Chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần. Nếu hủy, cần chờ **10 phút** mới có thể nhận nhiệm vụ mới.\n"
+        "- Nhập **đúng tên nhân vật** *(có dấu `_`)* khi nhận nhiệm vụ để tránh lỗi hoặc không được cộng điểm.\n"
+        "- Xác thực bằng **ảnh chụp màn hình rõ nét**, hiển thị đủ **ngày, giờ, năm** *(không bắt buộc `/time`)*.\n\n"
+        "-# Bấm các nút bên dưới để nhận nhiệm vụ · Điểm thi đua dùng để xét bảng xếp hạng `/xemtop`."
     )
 
 
@@ -528,19 +525,22 @@ def format_mission_card(
     task_lines = "\n".join(f"- {t}" for t in mission.tasks)
 
     text = (
-        f"**{tier_label}**\n"
-        f"Tên thành viên : {mission.character_name}\n"
-        f"{task_lines}\n"
-        f"**Phần thưởng :**\n"
+        f"## 🎯 {tier_label}\n"
+        f"> **Thành viên:** `{mission.character_name}`\n"
+        f"> **Điểm thi đua hiện có:** **{cur_str}** điểm\n\n"
+        "### 📋 Nhiệm vụ cần hoàn thành\n"
+        f"{task_lines}\n\n"
+        "### 🎁 Phần thưởng\n"
         f"- {mission.reward}\n"
-        f"- Được cộng {pts_str} điểm thi đua\n"
-        f"Điểm thi đua đang có : **{cur_str}**"
+        f"- Cộng **`+{pts_str} điểm`** thi đua"
     )
     if confirmed:
         text += (
-            "\n\n**BẠN HÃY HOÀN THÀNH NHIỆM VỤ VÀ CAP MÀN HÌNH LẠI GỬI TẠI ĐÂY**\n"
-            "👉 Dùng lệnh `/nopanh` để nộp ảnh bằng chứng (tối đa 10 ảnh/lần, có thể dùng nhiều lần liên tiếp để nộp không giới hạn ảnh, chỉ mình bạn thấy)."
+            "\n\n> 📸 **Nộp bằng chứng:** Hoàn thành nhiệm vụ, chụp ảnh rõ nét rồi dùng lệnh `/nopanh`.\n"
+            "-# Tối đa 10 ảnh/lần · Có thể dùng `/nopanh` nhiều lần liên tiếp để cộng dồn không giới hạn ảnh (chỉ mình bạn thấy)."
         )
+    else:
+        text += "\n\n-# Bấm **XÁC NHẬN** để nhận làm nhiệm vụ, hoặc **HỦY BỎ** (chờ 10 phút trước khi nhận lại)."
     return text
 
 
@@ -557,23 +557,31 @@ def format_log_card(
     time_str = dt.strftime("%d/%m/%Y lúc %H:%M")
     task_lines = "\n".join(f"- {t}" for t in mission.tasks)
 
-    lines = [
-        f"**{tier_label}**",
-        f"Tên thành viên : {mission.character_name} (<@{mission.user_id}>)",
-        f"Time : {time_str}",
-        f"Trạng thái : **{status_label}**",
-        task_lines,
-        "**Phần thưởng :**",
-        f"- {mission.reward}",
-        f"- Được cộng {pts_str} điểm thi đua",
-        f"Điểm thi đua đang có : **{cur_str}**",
+    meta_lines = [
+        f"## 📋 {tier_label}",
+        f"> **Thành viên:** `{mission.character_name}` (<@{mission.user_id}>)",
+        f"> **Thời gian nhận:** `{time_str}`",
+        f"> **Trạng thái:** **{status_label}**",
     ]
     if mission.proof_urls:
-        lines.append(f"Tổng ảnh bằng chứng : **{len(mission.proof_urls)} ảnh**")
+        meta_lines.append(
+            f"> **Điểm hiện có:** **{cur_str}** điểm · **Bằng chứng:** **{len(mission.proof_urls)} ảnh**"
+        )
+    else:
+        meta_lines.append(f"> **Điểm hiện có:** **{cur_str}** điểm")
+
     if mission.reject_reason:
         reason_label = "Lý do hủy" if "hủy" in status_label.lower() else "Lý do không duyệt / bổ sung"
-        lines.append(f"{reason_label} : {mission.reject_reason}")
-    return "\n".join(lines)
+        meta_lines.append(f"> **{reason_label}:** {mission.reject_reason}")
+
+    return (
+        "\n".join(meta_lines)
+        + "\n\n### 📌 Danh sách nhiệm vụ\n"
+        + f"{task_lines}\n\n"
+        + "### 🎁 Phần thưởng\n"
+        + f"- {mission.reward}\n"
+        + f"- Cộng **`+{pts_str} điểm`** thi đua"
+    )
 
 
 def format_public_result(
@@ -589,14 +597,23 @@ def format_public_result(
     hour_str = dt.strftime("%H:%M")
     date_str = dt.strftime("%d/%m/%Y")
 
+    lowered = status_label.lower()
+    if "hủy" in lowered:
+        icon = "❌"
+    elif "không duyệt" in lowered or "bổ sung" in lowered:
+        icon = "📝"
+    elif "duyệt" in lowered:
+        icon = "✅"
+    else:
+        icon = "📌"
+
     lines = [
-        f"<@{mission.user_id}> (**{mission.character_name}**)",
-        f"**{tier_label}**",
-        f"Nhận lúc : {hour_str}",
-        f"Time : {date_str}",
-        f"Trạng thái : **{status_label}**",
-        f"Bởi : {actor_name}",
+        f"### {icon} KẾT QUẢ {tier_label}",
+        f"> **Thành viên:** <@{mission.user_id}> (`{mission.character_name}`)",
+        f"> **Trạng thái:** **{status_label}**",
+        f"> **Người xử lý:** `{actor_name}`",
+        f"> **Thời gian nhận:** `{hour_str}` · `{date_str}`",
     ]
     if reason:
-        lines.append(f"Lý do : {reason}")
+        lines.append(f"> **Lý do:** {reason}")
     return "\n".join(lines)
