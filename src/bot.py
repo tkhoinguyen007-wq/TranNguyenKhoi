@@ -30,6 +30,7 @@ from src.event_views import (
     EventPanelView,
     ReviewMissionView,
     _fetch_text_channel,
+    _sync_proof_log_messages,
     _update_log_message,
 )
 from src.events import (
@@ -1281,7 +1282,7 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="nopanh",
-            description="Nộp nhiều ảnh bằng chứng hoàn thành nhiệm vụ sự kiện (tối đa 5 ảnh/lần)",
+            description="Nộp ảnh bằng chứng nhiệm vụ (tối đa 10 ảnh/lần, dùng nhiều lần để nộp không giới hạn)",
         )
         @app_commands.describe(
             anh="Ảnh bằng chứng 1 (bắt buộc — rõ nét, có ngày/giờ/năm)",
@@ -1289,6 +1290,11 @@ class DiscordGeminiBot(commands.Bot):
             anh_3="Ảnh bằng chứng 3 (tùy chọn)",
             anh_4="Ảnh bằng chứng 4 (tùy chọn)",
             anh_5="Ảnh bằng chứng 5 (tùy chọn)",
+            anh_6="Ảnh bằng chứng 6 (tùy chọn)",
+            anh_7="Ảnh bằng chứng 7 (tùy chọn)",
+            anh_8="Ảnh bằng chứng 8 (tùy chọn)",
+            anh_9="Ảnh bằng chứng 9 (tùy chọn)",
+            anh_10="Ảnh bằng chứng 10 (tùy chọn)",
         )
         async def nopanh_command(
             interaction: discord.Interaction,
@@ -1297,9 +1303,14 @@ class DiscordGeminiBot(commands.Bot):
             anh_3: discord.Attachment | None = None,
             anh_4: discord.Attachment | None = None,
             anh_5: discord.Attachment | None = None,
+            anh_6: discord.Attachment | None = None,
+            anh_7: discord.Attachment | None = None,
+            anh_8: discord.Attachment | None = None,
+            anh_9: discord.Attachment | None = None,
+            anh_10: discord.Attachment | None = None,
         ) -> None:
             mission = self.event_store.get_active_mission(interaction.user.id)
-            if mission is None or mission.status not in ("accepted", "rejected"):
+            if mission is None or mission.status not in ("accepted", "rejected", "pending_review"):
                 await interaction.response.send_message(
                     "Bạn hiện không có nhiệm vụ nào đang làm hoặc cần bổ sung ảnh. Hãy nhận & bấm **XÁC NHẬN** nhiệm vụ trước nhé!",
                     ephemeral=True,
@@ -1312,7 +1323,11 @@ class DiscordGeminiBot(commands.Bot):
                 )
                 return
 
-            attachments = [a for a in (anh, anh_2, anh_3, anh_4, anh_5) if a is not None]
+            attachments = [
+                a
+                for a in (anh, anh_2, anh_3, anh_4, anh_5, anh_6, anh_7, anh_8, anh_9, anh_10)
+                if a is not None
+            ]
             invalid_files = [
                 a.filename for a in attachments if not resolve_image_mime_type(a.content_type, a.filename)
             ]
@@ -1324,45 +1339,28 @@ class DiscordGeminiBot(commands.Bot):
                 )
                 return
 
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            valid_urls = [a.url for a in attachments]
-            updated = await self.event_store.submit_proofs(interaction.user.id, valid_urls)
-            if updated is None:
-                await interaction.followup.send(
-                    "Không thể cập nhật bằng chứng cho nhiệm vụ hiện tại.", ephemeral=True
-                )
-                return
-
-            review_view = ReviewMissionView(self, updated.mission_id)
-            if updated.log_message_id:
-                await _update_log_message(self, updated, "Đang chờ duyệt", view=review_view)
-            else:
-                log_channel = await _fetch_text_channel(self, self.config.event_log_channel_id)
-                if log_channel is not None:
-                    points = self.event_store.get_player_points(updated.character_name)
-                    total = len(updated.proof_urls)
-                    start_idx = max(0, total - 10)
-                    embeds = []
-                    for idx, url in enumerate(updated.proof_urls[start_idx:], start_idx + 1):
-                        emb = discord.Embed(
-                            title=f"Ảnh bằng chứng #{idx}", color=discord.Color.blue()
-                        )
-                        emb.set_image(url=url)
-                        embeds.append(emb)
-                    sent = await log_channel.send(
-                        content=format_log_card(updated, points, "Đang chờ duyệt"),
-                        embeds=embeds,
-                        view=review_view,
+            self._event_processing_missions.add(mission.mission_id)
+            try:
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                valid_urls = [a.url for a in attachments]
+                updated = await self.event_store.submit_proofs(interaction.user.id, valid_urls)
+                if updated is None:
+                    await interaction.followup.send(
+                        "Không thể cập nhật bằng chứng cho nhiệm vụ hiện tại.", ephemeral=True
                     )
-                    updated.log_message_id = sent.id
-                    await self.event_store.save()
+                    return
 
-            await interaction.followup.send(
-                f"✅ Đã nộp **{len(valid_urls)} ảnh** bằng chứng cho **{updated.character_name}** "
-                f"(tổng cộng **{len(updated.proof_urls)} ảnh**)! "
-                f"Đơn của bạn đã chuyển sang trạng thái **Đang chờ duyệt**.",
-                ephemeral=True,
-            )
+                review_view = ReviewMissionView(self, updated.mission_id)
+                await _sync_proof_log_messages(self, updated, "Đang chờ duyệt", view=review_view)
+
+                await interaction.followup.send(
+                    f"✅ Đã nộp **{len(valid_urls)} ảnh** bằng chứng cho **{updated.character_name}** "
+                    f"(tổng cộng **{len(updated.proof_urls)} ảnh**)! "
+                    f"Đơn của bạn đang ở trạng thái **Đang chờ duyệt** — bạn vẫn có thể dùng tiếp `/nopanh` nếu cần nộp thêm ảnh.",
+                    ephemeral=True,
+                )
+            finally:
+                self._event_processing_missions.discard(mission.mission_id)
 
         @self.tree.command(
             name="xemtop",

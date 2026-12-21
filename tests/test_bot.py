@@ -905,6 +905,11 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     )
     assert supp is not None and len(supp.proof_urls) == 3 and supp.status == "pending_review"
 
+    # Submitting additional proofs repeatedly while already pending_review accumulates without limit
+    more_batch = [f"https://cdn.example/proof{i}.png" for i in range(4, 15)]
+    supp_more = await store.submit_proofs(202, more_batch)
+    assert supp_more is not None and len(supp_more.proof_urls) == 14 and supp_more.status == "pending_review"
+
     approved_res = await store.approve_mission(m_super.mission_id)
     assert approved_res is not None
     _, player = approved_res

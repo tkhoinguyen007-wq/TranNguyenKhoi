@@ -117,6 +117,7 @@ class ActiveMission:
     created_at_iso: str
     accepted_at_iso: str | None = None
     log_message_id: int | None = None
+    extra_log_message_ids: list[int] = field(default_factory=list)
     proof_urls: list[str] = field(default_factory=list)
     reject_reason: str | None = None
 
@@ -187,6 +188,7 @@ class EventStore:
                 created_at_iso=str(v.get("created_at_iso", "")),
                 accepted_at_iso=v.get("accepted_at_iso"),
                 log_message_id=v.get("log_message_id"),
+                extra_log_message_ids=[int(x) for x in (v.get("extra_log_message_ids") or [])],
                 proof_urls=list(v.get("proof_urls") or []),
                 reject_reason=v.get("reject_reason"),
             )
@@ -398,7 +400,7 @@ class EventStore:
     ) -> ActiveMission | None:
         mission = self.get_active_mission(user_id)
         cleaned = [u for u in image_urls if u]
-        if mission is None or not cleaned or mission.status not in ("accepted", "rejected"):
+        if mission is None or not cleaned or mission.status not in ("accepted", "rejected", "pending_review"):
             return None
         mission.proof_urls.extend(cleaned)
         mission.status = "pending_review"
@@ -537,7 +539,7 @@ def format_mission_card(
     if confirmed:
         text += (
             "\n\n**BẠN HÃY HOÀN THÀNH NHIỆM VỤ VÀ CAP MÀN HÌNH LẠI GỬI TẠI ĐÂY**\n"
-            "👉 Dùng lệnh `/nopanh` để nộp ảnh bằng chứng (có thể chọn tối đa 5 ảnh cùng lúc, chỉ mình bạn thấy)."
+            "👉 Dùng lệnh `/nopanh` để nộp ảnh bằng chứng (tối đa 10 ảnh/lần, có thể dùng nhiều lần liên tiếp để nộp không giới hạn ảnh, chỉ mình bạn thấy)."
         )
     return text
 
@@ -566,6 +568,8 @@ def format_log_card(
         f"- Được cộng {pts_str} điểm thi đua",
         f"Điểm thi đua đang có : **{cur_str}**",
     ]
+    if mission.proof_urls:
+        lines.append(f"Tổng ảnh bằng chứng : **{len(mission.proof_urls)} ảnh**")
     if mission.reject_reason:
         reason_label = "Lý do hủy" if "hủy" in status_label.lower() else "Lý do không duyệt / bổ sung"
         lines.append(f"{reason_label} : {mission.reject_reason}")

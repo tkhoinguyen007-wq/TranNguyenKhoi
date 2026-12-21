@@ -43,6 +43,23 @@ async def _fetch_text_channel(bot: "DiscordGeminiBot", channel_id: int | None):
     return channel
 
 
+MAX_EMBEDS_PER_MESSAGE = 10
+
+
+def _build_proof_embed_pages(proof_urls: list[str]) -> list[list[discord.Embed]]:
+    """Split proof image URLs into Discord-safe pages of up to 10 embeds each."""
+    pages: list[list[discord.Embed]] = []
+    for start in range(0, len(proof_urls), MAX_EMBEDS_PER_MESSAGE):
+        batch = proof_urls[start : start + MAX_EMBEDS_PER_MESSAGE]
+        embeds = []
+        for offset, url in enumerate(batch, start + 1):
+            emb = discord.Embed(title=f"Ảnh bằng chứng #{offset}", color=discord.Color.blue())
+            emb.set_image(url=url)
+            embeds.append(emb)
+        pages.append(embeds)
+    return pages
+
+
 async def _update_log_message(
     bot: "DiscordGeminiBot",
     mission: ActiveMission,
@@ -60,16 +77,87 @@ async def _update_log_message(
         log_msg = await log_channel.fetch_message(mission.log_message_id)
         points = bot.event_store.get_player_points(mission.character_name)
         content = format_log_card(mission, points, status_label)
-        total = len(mission.proof_urls)
-        start_idx = max(0, total - 10)
-        embeds = []
-        for idx, url in enumerate(mission.proof_urls[start_idx:], start_idx + 1):
-            emb = discord.Embed(title=f"Ảnh bằng chứng #{idx}", color=discord.Color.blue())
-            emb.set_image(url=url)
-            embeds.append(emb)
+        pages = _build_proof_embed_pages(mission.proof_urls)
+        embeds = pages[0] if pages else []
         await log_msg.edit(content=content, embeds=embeds, view=view)
     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
         logger.warning("Could not edit event log message %s", mission.log_message_id)
+
+
+async def _sync_proof_log_messages(
+    bot: "DiscordGeminiBot",
+    mission: ActiveMission,
+    status_label: str,
+    *,
+    view: discord.ui.View | None = None,
+) -> None:
+    """Create or update main and overflow (#11+) proof log messages in #log-ai."""
+    log_channel = await _fetch_text_channel(bot, bot.config.event_log_channel_id)
+    if log_channel is None:
+        return
+
+    points = bot.event_store.get_player_points(mission.character_name)
+    content = format_log_card(mission, points, status_label)
+    pages = _build_proof_embed_pages(mission.proof_urls)
+    first_embeds = pages[0] if pages else []
+    changed = False
+    main_msg = None
+
+    if mission.log_message_id:
+        try:
+            main_msg = await log_channel.fetch_message(mission.log_message_id)
+            await main_msg.edit(content=content, embeds=first_embeds, view=view)
+        except discord.NotFound:
+            logger.warning("Main event log message %s was deleted; reposting", mission.log_message_id)
+            mission.log_message_id = None
+            main_msg = None
+        except (discord.Forbidden, discord.HTTPException):
+            logger.warning("Could not edit main event log message %s", mission.log_message_id)
+            main_msg = None
+
+    if main_msg is None and not mission.log_message_id:
+        try:
+            main_msg = await log_channel.send(content=content, embeds=first_embeds, view=view)
+            mission.log_message_id = main_msg.id
+            changed = True
+        except (discord.Forbidden, discord.HTTPException):
+            logger.warning("Could not send main event log message to #log-ai")
+            return
+
+    total = len(mission.proof_urls)
+    extra_pages = pages[1:]
+    for page_idx, embeds in enumerate(extra_pages):
+        start_num = (page_idx + 1) * MAX_EMBEDS_PER_MESSAGE + 1
+        end_num = start_num + len(embeds) - 1
+        extra_header = (
+            f"📎 **Ảnh bằng chứng bổ sung (#{start_num}–#{end_num} / tổng {total} ảnh)** — "
+            f"**{mission.character_name}** (<@{mission.user_id}>)"
+        )
+        if page_idx < len(mission.extra_log_message_ids):
+            existing_id = mission.extra_log_message_ids[page_idx]
+            try:
+                extra_msg = await log_channel.fetch_message(existing_id)
+                await extra_msg.edit(content=extra_header, embeds=embeds)
+                continue
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                logger.warning("Could not edit overflow proof message %s; reposting", existing_id)
+
+        try:
+            send_kwargs: dict[str, object] = {"content": extra_header, "embeds": embeds}
+            if main_msg is not None:
+                send_kwargs["reference"] = main_msg
+                send_kwargs["mention_author"] = False
+            sent_extra = await log_channel.send(**send_kwargs)
+            if page_idx < len(mission.extra_log_message_ids):
+                mission.extra_log_message_ids[page_idx] = sent_extra.id
+            else:
+                mission.extra_log_message_ids.append(sent_extra.id)
+            changed = True
+        except (discord.Forbidden, discord.HTTPException):
+            logger.warning("Could not send overflow proof page #%d to #log-ai", page_idx + 2)
+
+    if changed:
+        await bot.event_store.save()
 
 
 async def _send_public_event_notice(
@@ -208,7 +296,7 @@ async def _handle_supplement_mission(
         )
         return
     await interaction.response.send_message(
-        "👉 Hãy dùng lệnh **`/nopanh`** và chọn ảnh bằng chứng bổ sung (tối đa 5 ảnh cùng lúc, chỉ mình bạn thấy). "
+        "👉 Hãy dùng lệnh **`/nopanh`** để nộp thêm ảnh bằng chứng (tối đa 10 ảnh/lần, có thể dùng nhiều lần liên tiếp để nộp không giới hạn ảnh, chỉ mình bạn thấy). "
         "Bot sẽ tự động cập nhật lại đơn sang **Đang chờ duyệt** trong kênh log!",
         ephemeral=True,
     )
