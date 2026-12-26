@@ -278,7 +278,7 @@ async def _handle_cancel_mission(
         await interaction.edit_original_response(
             content=(
                 "### ❌ Đã hủy nhiệm vụ\n"
-                "> Bạn đã hủy nhiệm vụ thành công. Vui lòng đợi **10 phút** trước khi nhận nhiệm vụ mới."
+                "> Bạn đã hủy nhiệm vụ thành công. Vui lòng đợi **5 phút** trước khi nhận nhiệm vụ mới."
             ),
             view=None,
         )
@@ -427,7 +427,7 @@ async def _handle_rejected_cancel_mission(
 
         await interaction.followup.send(
             "### ❌ Đã hủy nhiệm vụ\n"
-            "> Bạn đã hủy nhiệm vụ thành công. Vui lòng đợi **10 phút** trước khi nhận nhiệm vụ mới.",
+            "> Bạn đã hủy nhiệm vụ thành công. Vui lòng đợi **5 phút** trước khi nhận nhiệm vụ mới.",
             ephemeral=True,
         )
     finally:
@@ -804,7 +804,7 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
                 await interaction.edit_original_response(
                     content=(
                         "### ⚠️ Không thể nhận nhiệm vụ\n"
-                        "> Bạn đang có nhiệm vụ chưa bấm DONE hoặc đang trong thời gian chờ **10 phút** sau khi hủy."
+                        "> Bạn đang có nhiệm vụ chưa bấm DONE hoặc đang trong thời gian chờ **5 phút** sau khi hủy."
                     ),
                     view=None,
                 )
@@ -963,7 +963,7 @@ class EventPanelView(discord.ui.View):
             if existing.status == "offered":
                 card = format_mission_card(existing, points, confirmed=False)
                 await interaction.response.send_message(
-                    f"> ⚠️ Bạn đang có **1 nhiệm vụ chưa xác nhận**. Hãy bấm **XÁC NHẬN** hoặc **HỦY BỎ** *(chờ 10 phút)* trước khi nhận nhiệm vụ mới.\n\n{card}",
+                    f"> ⚠️ Bạn đang có **1 nhiệm vụ chưa xác nhận**. Hãy bấm **XÁC NHẬN** hoặc **HỦY BỎ** *(chờ 5 phút)* trước khi nhận nhiệm vụ mới.\n\n{card}",
                     view=MissionDecisionView(self.bot, existing.mission_id, confirmed=False),
                     ephemeral=True,
                 )

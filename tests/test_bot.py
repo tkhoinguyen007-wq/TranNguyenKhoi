@@ -867,7 +867,10 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     assert ends == datetime(2026, 12, 23, 0, 0, tzinfo=VN_TZ)
     assert store.is_event_open(now=t_start + timedelta(days=2)) is True
     assert store.is_event_open(now=ends) is False
-    assert "00H00 23/12/2026" in format_event_announcement(started, ends)
+    announcement_text = format_event_announcement(started, ends)
+    assert "00H00 23/12/2026" in announcement_text
+    assert "5 phút" in announcement_text
+    assert "nhận ngay nhiệm vụ mới" in announcement_text
 
     # Easy (2 tasks, 0.5 pt), Hard (2 tasks, 2 pts), Super Hard (3 tasks, 6 pts)
     m_easy = await store.create_mission(
@@ -881,11 +884,11 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     assert "Quà mẫu" not in card_text
     assert "+0.5 điểm" in card_text
 
-    # Cancel applies 10-minute cooldown (600s)
+    # Cancel applies 5-minute cooldown (300s)
     await store.cancel_mission(101, now_ts=1000.0)
     assert store.get_active_mission(101) is None
-    assert store.get_cooldown_remaining(101, now_ts=1300.0) == 300
-    assert store.get_cooldown_remaining(101, now_ts=1601.0) == 0
+    assert store.get_cooldown_remaining(101, now_ts=1150.0) == 150
+    assert store.get_cooldown_remaining(101, now_ts=1301.0) == 0
 
     # Super hard (3 tasks, 6 pts) -> accept -> submit -> DONE -> reject -> supplement -> DONE -> approve
     m_super = await store.create_mission(
@@ -1081,7 +1084,7 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     assert log_msg_obj.edit.await_count >= 2
     assert event_channel.send.await_count == 1
 
-    # User can immediately roll a new mission after approval, and canceling enforces 10-min cooldown
+    # User can immediately roll a new mission after approval, and canceling enforces 5-min cooldown
     m2 = await store.create_mission(
         user_id=501, discord_name="u501", character_name="Test_One", tier="easy", now=t_start
     )
@@ -1093,7 +1096,7 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
             character_name="Test_One",
             tier="easy",
             now=t_start,
-            now_ts=5300.0,
+            now_ts=5150.0,
         )
 
     # Manager cancel on pending_review mission removes mission with reason & NO 10-min cooldown

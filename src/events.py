@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 VN_TZ = timezone(timedelta(hours=7))
 GIST_EVENT_FILENAME = "discord_bot_events.json"
 GIST_API_URL = "https://api.github.com/gists/{gist_id}"
-CANCEL_COOLDOWN_SECONDS = 10 * 60  # 10 minutes
+CANCEL_COOLDOWN_SECONDS = 5 * 60  # 5 minutes
 EVENT_DURATION_DAYS = 3
 
 TIER_INFO: dict[str, dict[str, Any]] = {
@@ -623,7 +623,8 @@ def format_event_announcement(started_at: datetime, ends_at: datetime) -> str:
         "2. **Nhiệm vụ Khó** — Vừa phải *(10–45 phút)* · **`+2 điểm`**\n"
         "3. **Nhiệm vụ Siêu khó** — Độ khó cao *(1–2 tiếng)* · **`+6 điểm`**\n\n"
         "### ⚠️ Lưu ý quan trọng\n"
-        "- Chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần. Nếu hủy, cần chờ **10 phút** mới có thể nhận nhiệm vụ mới.\n"
+        "- Chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần. Nếu tự hủy, cần chờ **5 phút** mới có thể nhận nhiệm vụ mới.\n"
+        "- **Hoàn thành là nhận tiếp ngay:** Sau khi hoàn thành nhiệm vụ, nộp đủ ảnh bằng `/nopanh` và bấm **`XÁC NHẬN DONE`**, bạn có thể **nhận ngay nhiệm vụ mới** mà không cần chờ duyệt xong đơn cũ.\n"
         "- Nhập **đúng tên nhân vật** *(có dấu `_`)* khi nhận nhiệm vụ để tránh lỗi hoặc không được cộng điểm.\n"
         "- Xác thực bằng **ảnh chụp màn hình rõ nét**, hiển thị đủ **ngày, giờ, năm** *(không bắt buộc `/time`)*.\n\n"
         "-# Bấm các nút bên dưới để nhận nhiệm vụ · Điểm thi đua dùng để xét bảng xếp hạng `/xemtop`."
@@ -660,7 +661,7 @@ def format_mission_card(
             "-# Bạn có thể nhận nhiệm vụ mới không giới hạn ngay sau khi bấm DONE đơn cũ."
         )
     else:
-        text += "\n\n-# Bấm **XÁC NHẬN** để nhận làm nhiệm vụ, hoặc **HỦY BỎ** (chờ 10 phút trước khi nhận lại)."
+        text += "\n\n-# Bấm **XÁC NHẬN** để nhận làm nhiệm vụ, hoặc **HỦY BỎ** (chờ 5 phút trước khi nhận lại)."
     return text
 
 
