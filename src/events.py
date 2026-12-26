@@ -545,9 +545,8 @@ class EventStore:
         self,
         mission_id: str,
         reason: str,
-        now_ts: float | None = None,
     ) -> ActiveMission | None:
-        """Cancel a pending-review mission directly by a manager with a reason."""
+        """Cancel a pending-review mission directly by a manager (no 10-min cooldown)."""
         mission = self.find_mission_by_id(mission_id)
         if mission is None or mission.status != "pending_review":
             return None
@@ -555,10 +554,26 @@ class EventStore:
         if removed is None:
             return None
         removed.reject_reason = reason.strip() or "Bị quản lí hủy nhiệm vụ"
-        current_ts = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
-        self.cooldowns[str(removed.user_id)] = current_ts + CANCEL_COOLDOWN_SECONDS
         await self.save()
         return removed
+
+    async def deduct_player_points(
+        self,
+        character_name: str,
+        amount: float,
+    ) -> tuple[PlayerStats, float, float] | None:
+        """Deduct event points from an existing player (clamped at 0.0)."""
+        if amount <= 0:
+            raise ValueError("Deduction amount must be positive")
+        key = normalize_player_key(character_name)
+        player = self.players.get(key)
+        if player is None:
+            return None
+        old_points = player.points
+        new_points = max(0.0, round(old_points - amount, 2))
+        player.points = new_points
+        await self.save()
+        return player, old_points, new_points
 
     async def cancel_mission(
         self,

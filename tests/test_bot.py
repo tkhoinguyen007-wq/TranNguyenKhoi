@@ -586,7 +586,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "xemtop", "phanthuong"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "trudiem", "xemtop", "phanthuong"}.issubset(
         command_names
     )
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"
@@ -1096,7 +1096,7 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
             now_ts=5300.0,
         )
 
-    # Manager cancel on pending_review mission removes mission with reason & sets 10-min cooldown
+    # Manager cancel on pending_review mission removes mission with reason & NO 10-min cooldown
     from src.events import format_log_card
 
     m3 = await store.create_mission(
@@ -1106,14 +1106,28 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     await store.submit_proofs(601, ["https://cdn.example/c.png"])
     await store.mark_mission_done(m3.mission_id, 601)
     cancelled_by_mgr = await store.manager_cancel_mission(
-        m3.mission_id, "Ảnh chụp không hợp lệ", now_ts=6000.0
+        m3.mission_id, "Ảnh chụp không hợp lệ"
     )
     assert cancelled_by_mgr is not None
     assert cancelled_by_mgr.reject_reason == "Ảnh chụp không hợp lệ"
     assert store.get_active_mission(601) is None
-    assert store.get_cooldown_remaining(601, now_ts=6300.0) == 300
+    assert store.get_cooldown_remaining(601) == 0
+    # Player 601 can immediately create a new mission without waiting 10 minutes
+    m3_next = await store.create_mission(
+        user_id=601, discord_name="u601", character_name="Test_Two", tier="easy", now=t_start
+    )
+    assert m3_next.mission_id != m3.mission_id
     log_text = format_log_card(cancelled_by_mgr, 0.0, "Hủy nhiệm vụ")
     assert "**Lý do hủy:** Ảnh chụp không hợp lệ" in log_text
+
+    # Point deduction (/trudiem) updates points, clamps at 0.0, and returns None for unknown player
+    assert await store.deduct_player_points("Khong_Ton_Tai", 1.0) is None
+    deducted = await store.deduct_player_points("Test_One", 0.5)
+    assert deducted is not None
+    p_after, old_p, new_p = deducted
+    assert old_p == 0.5 and new_p == 0.0 and p_after.points == 0.0
+    deducted_clamp = await store.deduct_player_points("test_one", 10.0)
+    assert deducted_clamp is not None and deducted_clamp[2] == 0.0
 
 
 @pytest.mark.asyncio

@@ -1393,6 +1393,85 @@ class DiscordGeminiBot(commands.Bot):
                 self._event_processing_missions.discard(mission.mission_id)
 
         @self.tree.command(
+            name="trudiem",
+            description="Trừ điểm thi đua sự kiện của một thành viên kèm lý do (chỉ Quản lí)",
+        )
+        @app_commands.describe(
+            ten_nhan_vat="Tên nhân vật cần trừ điểm (ví dụ: Vo_Tien)",
+            so_diem="Số điểm thi đua muốn trừ (ví dụ: 0.5, 2, 6)",
+            ly_do="Lý do trừ điểm thi đua",
+        )
+        async def trudiem_command(
+            interaction: discord.Interaction,
+            ten_nhan_vat: str,
+            so_diem: app_commands.Range[float, 0.1, 1000.0],
+            ly_do: str,
+        ) -> None:
+            if not self.is_event_manager(interaction.user):
+                await interaction.response.send_message(
+                    "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có quyền sử dụng lệnh `/trudiem`.",
+                    ephemeral=True,
+                )
+                return
+
+            clean_reason = ly_do.strip()
+            if not clean_reason:
+                await interaction.response.send_message(
+                    "Vui lòng nhập lý do trừ điểm.", ephemeral=True
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            result = await self.event_store.deduct_player_points(ten_nhan_vat, float(so_diem))
+            if result is None:
+                await interaction.followup.send(
+                    f"Không tìm thấy thành viên **`{ten_nhan_vat.strip()}`** trong danh sách điểm thi đua.",
+                    ephemeral=True,
+                )
+                return
+
+            player, old_pts, new_pts = result
+            deduct_str = format_points(float(so_diem))
+            notice = (
+                "### ⚠️ TRỪ ĐIỂM THI ĐUA SỰ KIỆN\n"
+                f"> **Thành viên:** `{player.name}`\n"
+                f"> **Số điểm trừ:** **`-{deduct_str} điểm`**\n"
+                f"> **Điểm thi đua:** `{format_points(old_pts)}` → **`{format_points(new_pts)} điểm`**\n"
+                f"> **Người xử lý:** `{interaction.user}`\n"
+                f"> **Lý do:** {clean_reason}"
+            )
+
+            for channel_id in (self.config.event_log_channel_id, self.config.event_channel_id):
+                ch = await _fetch_text_channel(self, channel_id)
+                if ch is not None:
+                    try:
+                        await ch.send(notice)
+                    except (discord.Forbidden, discord.HTTPException):
+                        logger.warning("Could not send point deduction notice to channel %s", channel_id)
+
+            await interaction.followup.send(
+                f"✅ Đã trừ **`{deduct_str} điểm`** của **`{player.name}`** "
+                f"(`{format_points(old_pts)}` → **`{format_points(new_pts)} điểm`**).\n"
+                f"> **Lý do:** {clean_reason}",
+                ephemeral=True,
+            )
+
+        @trudiem_command.autocomplete("ten_nhan_vat")
+        async def trudiem_player_autocomplete(
+            _interaction: discord.Interaction,
+            current: str,
+        ) -> list[app_commands.Choice[str]]:
+            query = current.strip().lower()
+            choices: list[app_commands.Choice[str]] = []
+            for player in self.event_store.get_leaderboard():
+                if not query or query in player.name.lower():
+                    label = f"{player.name} ({format_points(player.points)} điểm)"
+                    choices.append(app_commands.Choice(name=label[:100], value=player.name))
+                if len(choices) >= 25:
+                    break
+            return choices
+
+        @self.tree.command(
             name="xemtop",
             description="Xem bảng xếp hạng điểm thi đua và số nhiệm vụ Dễ / Khó / Siêu khó",
         )
