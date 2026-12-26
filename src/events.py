@@ -300,6 +300,16 @@ class EventStore:
         await self.save()
         return cleared_rewards
 
+    async def reset_leaderboard(self) -> int:
+        """Wipe all leaderboard points, active missions, cooldowns, and daily /nhiemvu counts."""
+        cleared_players = len(self.players)
+        self.players.clear()
+        self.active_missions.clear()
+        self.cooldowns.clear()
+        self.daily_nhiemvu.clear()
+        await self.save()
+        return cleared_players
+
     def get_player_points(self, character_name: str) -> float:
         key = normalize_player_key(character_name)
         player = self.players.get(key)

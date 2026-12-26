@@ -397,6 +397,7 @@ class DiscordGeminiBot(commands.Bot):
             github_token=config.knowledge_github_token,
         )
         self._pending_event_close: dict[tuple[int, int], float] = {}
+        self._pending_event_reset: dict[tuple[int, int], float] = {}
         self._event_rolling_users: set[int] = set()
         self._event_processing_missions: set[str] = set()
         self._event_supplement_targets: dict[int, str] = {}
@@ -833,6 +834,22 @@ class DiscordGeminiBot(commands.Bot):
                 )
                 return
 
+        # Handle "RESET" confirmation for /sukien reset
+        reset_deadline = self._pending_event_reset.get(close_key)
+        if reset_deadline is not None:
+            if time.monotonic() > reset_deadline:
+                self._pending_event_reset.pop(close_key, None)
+            elif message.content.strip().upper() == "RESET":
+                self._pending_event_reset.pop(close_key, None)
+                cleared_players = await self.event_store.reset_leaderboard()
+                await message.reply(
+                    "### 🗑️ Đã xóa sạch dữ liệu bảng xếp hạng\n"
+                    f"> Đã xóa điểm của **`{cleared_players}`** thành viên cùng toàn bộ đơn chờ & cooldown.\n"
+                    "-# Bảng xếp hạng `/xemtop` đã được làm mới từ đầu.",
+                    mention_author=False,
+                )
+                return
+
         if message.author.bot:
             if (
                 not is_dm
@@ -1235,13 +1252,16 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="sukien",
-            description="Bật hoặc tắt sự kiện cày nhiệm vụ 3 ngày (Role Manager Department / Người quản lí)",
+            description="Bật, tắt hoặc reset bảng xếp hạng sự kiện (Role Manager Department / Người quản lí)",
         )
-        @app_commands.describe(trang_thai="Chọn bat để mở sự kiện 3 ngày hoặc tat để đóng sự kiện")
+        @app_commands.describe(
+            trang_thai="Chọn bat để mở sự kiện 3 ngày, tat để đóng, hoặc reset để xóa sạch bảng xếp hạng"
+        )
         @app_commands.choices(
             trang_thai=[
                 app_commands.Choice(name="bat (Mở sự kiện 3 ngày)", value="bat"),
                 app_commands.Choice(name="tat (Đóng sự kiện)", value="tat"),
+                app_commands.Choice(name="reset (Xóa sạch bảng xếp hạng làm lại)", value="reset"),
             ]
         )
         async def sukien_command(
@@ -1273,6 +1293,17 @@ class DiscordGeminiBot(commands.Bot):
                     f"> **Thời hạn:** Đến `{ends_at.strftime('00H00 %d/%m/%Y')}` *(3 ngày)*\n"
                     f"> **Kênh đăng tải:** <#{event_channel.id}>",
                     ephemeral=True,
+                )
+                return
+
+            if trang_thai.value == "reset":
+                self._pending_event_reset[(interaction.channel_id or 0, interaction.user.id)] = (
+                    time.monotonic() + 60.0
+                )
+                await interaction.response.send_message(
+                    "### ⚠️ Xác nhận xóa sạch bảng xếp hạng sự kiện\n"
+                    "> Thao tác này sẽ **xóa toàn bộ điểm thi đua** của tất cả thành viên để làm lại từ đầu.\n"
+                    "> Nếu chắc chắn, hãy nhắn **`RESET`** ngay tại kênh này trong vòng **60 giây**.",
                 )
                 return
 

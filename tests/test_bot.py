@@ -1132,6 +1132,13 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     deducted_clamp = await store.deduct_player_points("test_one", 10.0)
     assert deducted_clamp is not None and deducted_clamp[2] == 0.0
 
+    # Reset leaderboard wipes players, missions, cooldowns, and daily /nhiemvu
+    wiped_count = await store.reset_leaderboard()
+    assert wiped_count == 1
+    assert store.get_leaderboard() == []
+    assert store.active_missions == {}
+    assert store.cooldowns == {}
+
 
 @pytest.mark.asyncio
 async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path) -> None:
