@@ -1072,6 +1072,72 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
 
 
 @pytest.mark.asyncio
+async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path) -> None:
+    import random
+    from src.events import EventStore, VN_TZ
+    from src.mission_generator import generate_mission_tasks
+
+    rng = random.Random(42)
+
+    # 1. Verify task counts and phrasing variety across all 3 tiers
+    easy_seen: set[str] = set()
+    hard_seen: set[str] = set()
+    super_seen: set[str] = set()
+    for _ in range(60):
+        t_e, q_e = generate_mission_tasks("easy", remaining_nhiemvu=10, rng=rng)
+        assert len(t_e) == 2 and q_e <= 1
+        easy_seen.update(t_e)
+
+        t_h, q_h = generate_mission_tasks("hard", remaining_nhiemvu=10, rng=rng)
+        assert len(t_h) == 2 and q_h <= 4
+        hard_seen.update(t_h)
+
+        t_s, q_s = generate_mission_tasks("super_hard", remaining_nhiemvu=10, rng=rng)
+        assert len(t_s) == 3 and q_s <= 8
+        super_seen.update(t_s)
+
+    assert len(easy_seen) >= 12
+    assert len(hard_seen) >= 20
+    assert len(super_seen) >= 25
+
+    # 2. When remaining_nhiemvu == 0, /nhiemvu must NEVER be rolled in any tier
+    for tier in ("easy", "hard", "super_hard"):
+        for _ in range(50):
+            tasks, quota = generate_mission_tasks(tier, remaining_nhiemvu=0, rng=rng)
+            assert quota == 0
+            assert all("/nhiemvu" not in t for t in tasks)
+
+    # 3. When remaining_nhiemvu == 3, quota never exceeds 3 and super_hard skips /nhiemvu
+    for _ in range(50):
+        _, q_h = generate_mission_tasks("hard", remaining_nhiemvu=3, rng=rng)
+        assert q_h <= 3
+        _, q_s = generate_mission_tasks("super_hard", remaining_nhiemvu=3, rng=rng)
+        assert q_s == 0
+
+    # 4. Persistence & next-day UTC+7 reset in EventStore
+    day1 = datetime(2026, 12, 27, 14, 0, tzinfo=VN_TZ)
+    day2 = datetime(2026, 12, 28, 0, 5, tzinfo=VN_TZ)
+    store = EventStore(file_path=tmp_path / "events_nv.json")
+    await store.start_event(now=day1)
+
+    m = await store.create_mission(
+        user_id=777, discord_name="u777", character_name="Test_NV", tier="hard", now=day1
+    )
+    m.nhiemvu_quota = 6
+    await store.accept_mission(m.mission_id, now=day1)
+    await store.submit_proof(777, "https://cdn.example/nv.png")
+    await store.approve_mission(m.mission_id, now=day1)
+
+    assert store.get_daily_nhiemvu_used(777, now=day1) == 6
+    assert store.get_daily_nhiemvu_remaining(777, now=day1) == 4
+    reloaded = EventStore(file_path=tmp_path / "events_nv.json")
+    assert reloaded.get_daily_nhiemvu_used(777, now=day1) == 6
+    assert reloaded.get_daily_nhiemvu_remaining(777, now=day1) == 4
+    assert reloaded.get_daily_nhiemvu_used(777, now=day2) == 0
+    assert reloaded.get_daily_nhiemvu_remaining(777, now=day2) == 10
+
+
+@pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:
     app = create_health_app(lambda: {"status": "ok", "bot_ready": True, "guild_count": 2})
     async with TestClient(TestServer(app)) as client:

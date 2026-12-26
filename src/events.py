@@ -14,6 +14,8 @@ from typing import Any
 
 import aiohttp
 
+from src.mission_generator import DAILY_NHIEMVU_LIMIT, generate_mission_tasks
+
 
 logger = logging.getLogger(__name__)
 
@@ -42,29 +44,6 @@ TIER_INFO: dict[str, dict[str, Any]] = {
         "points": 6.0,
         "task_count": 3,
     },
-}
-
-# Placeholder mission & reward pools (easy to replace when user provides final list)
-MISSION_POOLS: dict[str, list[str]] = {
-    "easy": [
-        "[Mẫu Dễ 1] Chụp ảnh check-in tại khu vực trung tâm thành phố.",
-        "[Mẫu Dễ 2] Hỗ trợ trả lời 2 câu hỏi người chơi mới.",
-        "[Mẫu Dễ 3] Chụp ảnh cùng 1 thành viên STAFF khác.",
-        "[Mẫu Dễ 4] Hoàn thành 1 chuyến giao hàng cơ bản.",
-    ],
-    "hard": [
-        "[Mẫu Khó 1] Hoàn thành 5 lượt hỗ trợ (hrep) hợp lệ trong ngày.",
-        "[Mẫu Khó 2] Tham gia hỗ trợ điều phối 1 hoạt động cộng đồng.",
-        "[Mẫu Khó 3] Chụp ảnh tổng hợp 3 địa điểm sự kiện khác nhau.",
-        "[Mẫu Khó 4] Hỗ trợ giải quyết 3 thắc mắc luật server.",
-    ],
-    "super_hard": [
-        "[Mẫu Siêu Khó 1] Hoàn thành 12 lượt hỗ trợ (hrep) hợp lệ trong ngày.",
-        "[Mẫu Siêu Khó 2] Tổ chức hoặc đồng tổ chức 1 mini-game cho thành viên.",
-        "[Mẫu Siêu Khó 3] Ghi nhận và báo cáo đầy đủ 3 tình huống hỗ trợ phức tạp.",
-        "[Mẫu Siêu Khó 4] Online hỗ trợ liên tục trong khung giờ cao điểm.",
-        "[Mẫu Siêu Khó 5] Hướng dẫn thành công 2 thành viên mới hoàn thiện hồ sơ.",
-    ],
 }
 
 REWARD_POOLS: dict[str, list[str]] = {
@@ -120,6 +99,7 @@ class ActiveMission:
     extra_log_message_ids: list[int] = field(default_factory=list)
     proof_urls: list[str] = field(default_factory=list)
     reject_reason: str | None = None
+    nhiemvu_quota: int = 0
 
 
 class EventStore:
@@ -142,6 +122,7 @@ class EventStore:
         self.players: dict[str, PlayerStats] = {}
         self.active_missions: dict[str, ActiveMission] = {}  # keyed by str(user_id)
         self.cooldowns: dict[str, float] = {}  # str(user_id) -> unix timestamp
+        self.daily_nhiemvu: dict[str, dict[str, Any]] = {}  # str(user_id) -> {"date": YYYY-MM-DD, "used": int}
         self._save_lock = asyncio.Lock()
         self.load()
 
@@ -157,6 +138,7 @@ class EventStore:
             "players": {k: asdict(v) for k, v in self.players.items()},
             "active_missions": {k: asdict(v) for k, v in self.active_missions.items()},
             "cooldowns": self.cooldowns,
+            "daily_nhiemvu": self.daily_nhiemvu,
         }
 
     def _deserialize(self, raw: dict[str, Any]) -> None:
@@ -191,10 +173,18 @@ class EventStore:
                 extra_log_message_ids=[int(x) for x in (v.get("extra_log_message_ids") or [])],
                 proof_urls=list(v.get("proof_urls") or []),
                 reject_reason=v.get("reject_reason"),
+                nhiemvu_quota=int(v.get("nhiemvu_quota", 0)),
             )
         self.cooldowns = {
             str(k): float(v) for k, v in (raw.get("cooldowns") or {}).items()
         }
+        self.daily_nhiemvu = {}
+        for k, v in (raw.get("daily_nhiemvu") or {}).items():
+            if isinstance(v, dict) and v.get("date"):
+                self.daily_nhiemvu[str(k)] = {
+                    "date": str(v["date"]),
+                    "used": max(0, int(v.get("used", 0))),
+                }
 
     def load(self) -> None:
         if not self.file_path.exists():
@@ -330,6 +320,33 @@ class EventStore:
                 return mission
         return None
 
+    @staticmethod
+    def _today_vn_str(now: datetime | None = None) -> str:
+        return (now or now_vn()).astimezone(VN_TZ).strftime("%Y-%m-%d")
+
+    def get_daily_nhiemvu_used(self, user_id: int, now: datetime | None = None) -> int:
+        """Return how many `/nhiemvu` tasks this user has already used today (UTC+7)."""
+        rec = self.daily_nhiemvu.get(str(user_id))
+        if not rec or rec.get("date") != self._today_vn_str(now):
+            return 0
+        return max(0, int(rec.get("used", 0)))
+
+    def get_daily_nhiemvu_remaining(self, user_id: int, now: datetime | None = None) -> int:
+        """Return remaining `/nhiemvu` daily quota (0..10) for this user today."""
+        return max(0, DAILY_NHIEMVU_LIMIT - self.get_daily_nhiemvu_used(user_id, now=now))
+
+    def _record_daily_nhiemvu(
+        self, user_id: int, count: int, now: datetime | None = None
+    ) -> None:
+        if count <= 0:
+            return
+        today = self._today_vn_str(now)
+        prev = self.get_daily_nhiemvu_used(user_id, now=now)
+        self.daily_nhiemvu[str(user_id)] = {
+            "date": today,
+            "used": min(DAILY_NHIEMVU_LIMIT, prev + count),
+        }
+
     async def create_mission(
         self,
         *,
@@ -340,19 +357,20 @@ class EventStore:
         now: datetime | None = None,
         now_ts: float | None = None,
     ) -> ActiveMission:
-        """Roll random tasks + reward for a tier and attach an offered mission."""
+        """Roll time-calibrated random tasks for a tier and attach an offered mission."""
         if str(user_id) in self.active_missions:
             raise ValueError("User already has an active mission")
         if self.get_cooldown_remaining(user_id, now_ts=now_ts) > 0:
             raise ValueError("User is on cancel cooldown")
 
         info = TIER_INFO[tier]
-        pool = MISSION_POOLS[tier]
-        count = min(info["task_count"], len(pool))
-        tasks = random.sample(pool, k=count)
+        current = now or now_vn()
+        remaining_nv = self.get_daily_nhiemvu_remaining(user_id, now=current)
+        tasks, nhiemvu_quota = generate_mission_tasks(
+            tier, remaining_nhiemvu=remaining_nv
+        )
         reward_pool = REWARD_POOLS.get(tier) or []
         reward = random.choice(reward_pool) if reward_pool else ""
-        current = now or now_vn()
 
         mission = ActiveMission(
             mission_id=uuid.uuid4().hex[:10],
@@ -365,6 +383,7 @@ class EventStore:
             points=float(info["points"]),
             status="offered",
             created_at_iso=current.isoformat(),
+            nhiemvu_quota=nhiemvu_quota,
         )
         self.active_missions[str(user_id)] = mission
         await self.save()
@@ -409,7 +428,9 @@ class EventStore:
         await self.save()
         return mission
 
-    async def approve_mission(self, mission_id: str) -> tuple[ActiveMission, PlayerStats] | None:
+    async def approve_mission(
+        self, mission_id: str, *, now: datetime | None = None
+    ) -> tuple[ActiveMission, PlayerStats] | None:
         mission = self.find_mission_by_id(mission_id)
         if mission is None or mission.status != "pending_review":
             return None
@@ -431,6 +452,8 @@ class EventStore:
             player.super_hard_count += 1
         if mission.reward:
             player.rewards.append(mission.reward)
+        if mission.nhiemvu_quota > 0:
+            self._record_daily_nhiemvu(mission.user_id, mission.nhiemvu_quota, now=now)
 
         self.active_missions.pop(str(mission.user_id), None)
         await self.save()
