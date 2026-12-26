@@ -68,9 +68,9 @@ MISSION_POOLS: dict[str, list[str]] = {
 }
 
 REWARD_POOLS: dict[str, list[str]] = {
-    "easy": ["[Quà mẫu Dễ] Quà sự kiện mức Dễ"],
-    "hard": ["[Quà mẫu Khó] Quà sự kiện mức Khó"],
-    "super_hard": ["[Quà mẫu Siêu Khó] Quà sự kiện mức Siêu Khó"],
+    "easy": [],
+    "hard": [],
+    "super_hard": [],
 }
 
 
@@ -350,7 +350,8 @@ class EventStore:
         pool = MISSION_POOLS[tier]
         count = min(info["task_count"], len(pool))
         tasks = random.sample(pool, k=count)
-        reward = random.choice(REWARD_POOLS[tier])
+        reward_pool = REWARD_POOLS.get(tier) or []
+        reward = random.choice(reward_pool) if reward_pool else ""
         current = now or now_vn()
 
         mission = ActiveMission(
@@ -428,7 +429,8 @@ class EventStore:
             player.hard_count += 1
         else:
             player.super_hard_count += 1
-        player.rewards.append(mission.reward)
+        if mission.reward:
+            player.rewards.append(mission.reward)
 
         self.active_missions.pop(str(mission.user_id), None)
         await self.save()
@@ -524,6 +526,7 @@ def format_mission_card(
     cur_str = format_points(current_points)
     task_lines = "\n".join(f"- {t}" for t in mission.tasks)
 
+    reward_line = f"- {mission.reward}\n" if mission.reward else ""
     text = (
         f"## 🎯 {tier_label}\n"
         f"> **Thành viên:** `{mission.character_name}`\n"
@@ -531,7 +534,7 @@ def format_mission_card(
         "### 📋 Nhiệm vụ cần hoàn thành\n"
         f"{task_lines}\n\n"
         "### 🎁 Phần thưởng\n"
-        f"- {mission.reward}\n"
+        f"{reward_line}"
         f"- Cộng **`+{pts_str} điểm`** thi đua"
     )
     if confirmed:
@@ -574,12 +577,13 @@ def format_log_card(
         reason_label = "Lý do hủy" if "hủy" in status_label.lower() else "Lý do không duyệt / bổ sung"
         meta_lines.append(f"> **{reason_label}:** {mission.reject_reason}")
 
+    reward_line = f"- {mission.reward}\n" if mission.reward else ""
     return (
         "\n".join(meta_lines)
         + "\n\n### 📌 Danh sách nhiệm vụ\n"
         + f"{task_lines}\n\n"
         + "### 🎁 Phần thưởng\n"
-        + f"- {mission.reward}\n"
+        + reward_line
         + f"- Cộng **`+{pts_str} điểm`** thi đua"
     )
 

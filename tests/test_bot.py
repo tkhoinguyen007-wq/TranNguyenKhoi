@@ -875,7 +875,11 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     )
     assert len(m_easy.tasks) == 2
     assert m_easy.points == 0.5
-    assert "/nopanh" in format_mission_card(m_easy, 0.0, confirmed=True)
+    assert m_easy.reward == ""
+    card_text = format_mission_card(m_easy, 0.0, confirmed=True)
+    assert "/nopanh" in card_text
+    assert "Quà mẫu" not in card_text
+    assert "+0.5 điểm" in card_text
 
     # Cancel applies 10-minute cooldown (600s)
     await store.cancel_mission(101, now_ts=1000.0)
@@ -915,14 +919,14 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     _, player = approved_res
     assert player.points == 6.0
     assert player.super_hard_count == 1
-    assert len(player.rewards) == 1
+    assert player.rewards == []
     assert store.get_active_mission(202) is None
     assert store.get_leaderboard()[0].name == "Luon_Dung"
-    assert len(store.get_rewards_summary()) == 1
+    assert store.get_rewards_summary() == []
 
-    # Close event clears rewards but preserves points!
+    # Close event preserves points!
     cleared = await store.close_event()
-    assert cleared == 1
+    assert cleared == 0
     assert store.is_event_open(now=t_start) is False
     assert store.get_player_points("Luon_Dung") == 6.0
     assert store.get_rewards_summary() == []
