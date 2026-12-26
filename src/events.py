@@ -120,7 +120,7 @@ class EventStore:
         self.started_at_iso: str | None = None
         self.ends_at_iso: str | None = None
         self.players: dict[str, PlayerStats] = {}
-        self.active_missions: dict[str, ActiveMission] = {}  # keyed by str(user_id)
+        self.active_missions: dict[str, ActiveMission] = {}  # keyed by mission_id
         self.cooldowns: dict[str, float] = {}  # str(user_id) -> unix timestamp
         self.daily_nhiemvu: dict[str, dict[str, Any]] = {}  # str(user_id) -> {"date": YYYY-MM-DD, "used": int}
         self._save_lock = asyncio.Lock()
@@ -156,9 +156,10 @@ class EventStore:
                 rewards=list(v.get("rewards") or []),
             )
         self.active_missions = {}
-        for k, v in (raw.get("active_missions") or {}).items():
-            self.active_missions[k] = ActiveMission(
-                mission_id=str(v["mission_id"]),
+        for _k, v in (raw.get("active_missions") or {}).items():
+            mid = str(v["mission_id"])
+            self.active_missions[mid] = ActiveMission(
+                mission_id=mid,
                 user_id=int(v["user_id"]),
                 discord_name=str(v.get("discord_name", "")),
                 character_name=str(v["character_name"]),
@@ -311,14 +312,39 @@ class EventStore:
         remaining = int(round(until - current_ts))
         return max(0, remaining)
 
+    def get_user_missions(
+        self,
+        user_id: int,
+        *,
+        statuses: tuple[str, ...] | None = None,
+    ) -> list[ActiveMission]:
+        """Return missions for a user (optionally filtered by status), newest first."""
+        matched = [
+            m
+            for m in self.active_missions.values()
+            if m.user_id == user_id and (statuses is None or m.status in statuses)
+        ]
+        matched.sort(key=lambda m: m.created_at_iso, reverse=True)
+        return matched
+
+    def get_working_mission(self, user_id: int) -> ActiveMission | None:
+        """Return the user's current un-DONE working mission (offered or accepted)."""
+        working = self.get_user_missions(user_id, statuses=("offered", "accepted"))
+        return working[0] if working else None
+
     def get_active_mission(self, user_id: int) -> ActiveMission | None:
-        return self.active_missions.get(str(user_id))
+        """Return current working mission, or most recent rejected mission if none working."""
+        working = self.get_working_mission(user_id)
+        if working is not None:
+            return working
+        rejected = self.get_user_missions(user_id, statuses=("rejected",))
+        return rejected[0] if rejected else None
+
+    def get_pending_review_count(self, user_id: int) -> int:
+        return len(self.get_user_missions(user_id, statuses=("pending_review",)))
 
     def find_mission_by_id(self, mission_id: str) -> ActiveMission | None:
-        for mission in self.active_missions.values():
-            if mission.mission_id == mission_id:
-                return mission
-        return None
+        return self.active_missions.get(mission_id)
 
     @staticmethod
     def _today_vn_str(now: datetime | None = None) -> str:
@@ -332,8 +358,20 @@ class EventStore:
         return max(0, int(rec.get("used", 0)))
 
     def get_daily_nhiemvu_remaining(self, user_id: int, now: datetime | None = None) -> int:
-        """Return remaining `/nhiemvu` daily quota (0..10) for this user today."""
-        return max(0, DAILY_NHIEMVU_LIMIT - self.get_daily_nhiemvu_used(user_id, now=now))
+        """Return remaining `/nhiemvu` daily quota (0..10), reserving in-flight today missions."""
+        today = self._today_vn_str(now)
+        approved_used = self.get_daily_nhiemvu_used(user_id, now=now)
+        inflight_used = 0
+        for m in self.active_missions.values():
+            if m.user_id != user_id or m.nhiemvu_quota <= 0:
+                continue
+            try:
+                m_date = datetime.fromisoformat(m.created_at_iso).astimezone(VN_TZ).strftime("%Y-%m-%d")
+            except ValueError:
+                m_date = today
+            if m_date == today:
+                inflight_used += m.nhiemvu_quota
+        return max(0, DAILY_NHIEMVU_LIMIT - (approved_used + inflight_used))
 
     def _record_daily_nhiemvu(
         self, user_id: int, count: int, now: datetime | None = None
@@ -358,7 +396,7 @@ class EventStore:
         now_ts: float | None = None,
     ) -> ActiveMission:
         """Roll time-calibrated random tasks for a tier and attach an offered mission."""
-        if str(user_id) in self.active_missions:
+        if self.get_working_mission(user_id) is not None:
             raise ValueError("User already has an active mission")
         if self.get_cooldown_remaining(user_id, now_ts=now_ts) > 0:
             raise ValueError("User is on cancel cooldown")
@@ -385,7 +423,7 @@ class EventStore:
             created_at_iso=current.isoformat(),
             nhiemvu_quota=nhiemvu_quota,
         )
-        self.active_missions[str(user_id)] = mission
+        self.active_missions[mission.mission_id] = mission
         await self.save()
         return mission
 
@@ -410,19 +448,54 @@ class EventStore:
         self,
         user_id: int,
         image_url: str,
+        *,
+        mission_id: str | None = None,
     ) -> ActiveMission | None:
-        return await self.submit_proofs(user_id, [image_url])
+        return await self.submit_proofs(user_id, [image_url], mission_id=mission_id)
 
     async def submit_proofs(
         self,
         user_id: int,
         image_urls: list[str],
+        *,
+        mission_id: str | None = None,
     ) -> ActiveMission | None:
-        mission = self.get_active_mission(user_id)
+        """Attach proof images to an accepted or rejected mission (waits for DONE click)."""
         cleaned = [u for u in image_urls if u]
-        if mission is None or not cleaned or mission.status not in ("accepted", "rejected", "pending_review"):
+        if not cleaned:
             return None
+
+        mission: ActiveMission | None = None
+        if mission_id is not None:
+            cand = self.find_mission_by_id(mission_id)
+            if cand is not None and cand.user_id == user_id and cand.status in ("accepted", "rejected"):
+                mission = cand
+        else:
+            cand = self.get_active_mission(user_id)
+            if cand is not None and cand.status in ("accepted", "rejected"):
+                mission = cand
+
+        if mission is None:
+            return None
+
         mission.proof_urls.extend(cleaned)
+        await self.save()
+        return mission
+
+    async def mark_mission_done(
+        self,
+        mission_id: str,
+        user_id: int,
+    ) -> ActiveMission | None:
+        """Player confirms DONE after submitting proof -> enters pending_review and unlocks new missions."""
+        mission = self.find_mission_by_id(mission_id)
+        if (
+            mission is None
+            or mission.user_id != user_id
+            or mission.status not in ("accepted", "rejected")
+            or not mission.proof_urls
+        ):
+            return None
         mission.status = "pending_review"
         mission.reject_reason = None
         await self.save()
@@ -455,7 +528,7 @@ class EventStore:
         if mission.nhiemvu_quota > 0:
             self._record_daily_nhiemvu(mission.user_id, mission.nhiemvu_quota, now=now)
 
-        self.active_missions.pop(str(mission.user_id), None)
+        self.active_missions.pop(mission.mission_id, None)
         await self.save()
         return mission, player
 
@@ -478,7 +551,7 @@ class EventStore:
         mission = self.find_mission_by_id(mission_id)
         if mission is None or mission.status != "pending_review":
             return None
-        removed = self.active_missions.pop(str(mission.user_id), None)
+        removed = self.active_missions.pop(mission.mission_id, None)
         if removed is None:
             return None
         removed.reject_reason = reason.strip() or "Bị quản lí hủy nhiệm vụ"
@@ -494,12 +567,17 @@ class EventStore:
         *,
         mission_id: str | None = None,
     ) -> ActiveMission | None:
-        existing = self.active_missions.get(str(user_id))
-        if existing is None:
+        target: ActiveMission | None = None
+        if mission_id is not None:
+            cand = self.find_mission_by_id(mission_id)
+            if cand is not None and cand.user_id == user_id:
+                target = cand
+        else:
+            target = self.get_active_mission(user_id)
+
+        if target is None:
             return None
-        if mission_id is not None and existing.mission_id != mission_id:
-            return None
-        mission = self.active_missions.pop(str(user_id), None)
+        mission = self.active_missions.pop(target.mission_id, None)
         if mission is None:
             return None
         current_ts = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
@@ -562,8 +640,9 @@ def format_mission_card(
     )
     if confirmed:
         text += (
-            "\n\n> 📸 **Nộp bằng chứng:** Hoàn thành nhiệm vụ, chụp ảnh rõ nét rồi dùng lệnh `/nopanh`.\n"
-            "-# Tối đa 10 ảnh/lần · Có thể dùng `/nopanh` nhiều lần liên tiếp để cộng dồn không giới hạn ảnh (chỉ mình bạn thấy)."
+            "\n\n> 📸 **Nộp bằng chứng:** Dùng lệnh `/nopanh` để nộp ảnh *(tối đa 10 ảnh/lần, dùng nhiều lần để cộng dồn)*.\n"
+            "> ✅ **Gửi duyệt & mở khóa:** Sau khi nộp đủ ảnh, bấm nút **`XÁC NHẬN DONE`** bên dưới để chuyển đơn sang **Đang chờ duyệt** và nhận ngay nhiệm vụ mới!\n"
+            "-# Bạn có thể nhận nhiệm vụ mới không giới hạn ngay sau khi bấm DONE đơn cũ."
         )
     else:
         text += "\n\n-# Bấm **XÁC NHẬN** để nhận làm nhiệm vụ, hoặc **HỦY BỎ** (chờ 10 phút trước khi nhận lại)."

@@ -286,6 +286,74 @@ async def _handle_cancel_mission(
         bot._event_processing_missions.discard(mission_id)
 
 
+async def _handle_done_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    """Confirm DONE after proof upload -> moves mission to pending_review and unlocks new missions."""
+    store = bot.event_store
+    mission = store.find_mission_by_id(mission_id)
+    if mission is None or mission.user_id != interaction.user.id:
+        await interaction.response.send_message(
+            "Nhiệm vụ này không còn tồn tại hoặc không thuộc về bạn.", ephemeral=True
+        )
+        return
+    if mission.status == "pending_review":
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đã được xác nhận **DONE** và đang chờ quản lí duyệt rồi! Bạn có thể nhận nhiệm vụ mới ngay bây giờ.",
+            ephemeral=True,
+        )
+        return
+    if mission.status not in ("accepted", "rejected"):
+        await interaction.response.send_message(
+            "Hãy bấm **XÁC NHẬN** nhiệm vụ và nộp ảnh bằng `/nopanh` trước khi bấm **DONE** nhé.",
+            ephemeral=True,
+        )
+        return
+    if not mission.proof_urls:
+        await interaction.response.send_message(
+            "### ⚠️ Bạn chưa nộp ảnh bằng chứng nào\n"
+            "> Hãy dùng lệnh `/nopanh` để nộp ảnh hoàn thành nhiệm vụ trước, sau đó mới bấm **`✅ XÁC NHẬN DONE`** nhé!",
+            ephemeral=True,
+        )
+        return
+    if mission_id in bot._event_processing_missions:
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này đang được xử lý, vui lòng chờ giây lát.", ephemeral=True
+        )
+        return
+
+    bot._event_processing_missions.add(mission_id)
+    try:
+        await interaction.response.defer(ephemeral=True)
+        done_mission = await store.mark_mission_done(mission_id, interaction.user.id)
+        if done_mission is None:
+            await interaction.followup.send(
+                "Không thể xác nhận DONE cho đơn nhiệm vụ này.", ephemeral=True
+            )
+            return
+
+        if bot._event_supplement_targets.get(interaction.user.id) == mission_id:
+            bot._event_supplement_targets.pop(interaction.user.id, None)
+
+        review_view = ReviewMissionView(bot, done_mission.mission_id)
+        await _sync_proof_log_messages(bot, done_mission, "Đang chờ duyệt", view=review_view)
+
+        pending_cnt = store.get_pending_review_count(interaction.user.id)
+        await interaction.edit_original_response(
+            content=(
+                "### ✅ Đã xác nhận DONE — Đơn đang chờ duyệt!\n"
+                f"> **Thành viên:** `{done_mission.character_name}` · **Mã đơn:** `{done_mission.mission_id}`\n"
+                f"> **Bằng chứng đã nộp:** **{len(done_mission.proof_urls)} ảnh** · **Trạng thái:** **Đang chờ duyệt**\n"
+                f"> 🎉 **Bạn đã được mở khóa!** Bạn có thể nhận ngay nhiệm vụ tiếp theo không giới hạn *(hiện đang có **{pending_cnt}** đơn chờ duyệt)*."
+            ),
+            view=None,
+        )
+    finally:
+        bot._event_processing_missions.discard(mission_id)
+
+
 async def _handle_supplement_mission(
     bot: "DiscordGeminiBot",
     mission_id: str,
@@ -298,10 +366,18 @@ async def _handle_supplement_mission(
             ephemeral=True,
         )
         return
+    if mission.status != "rejected":
+        await interaction.response.send_message(
+            "Đơn nhiệm vụ này không còn ở trạng thái cần bổ sung nữa.",
+            ephemeral=True,
+        )
+        return
+    bot._event_supplement_targets[interaction.user.id] = mission_id
     await interaction.response.send_message(
-        "### 📎 Hướng dẫn bổ sung bằng chứng\n"
-        "> Dùng lệnh `/nopanh` để nộp thêm ảnh bằng chứng *(chỉ mình bạn thấy)*.\n"
-        "-# Tối đa 10 ảnh/lần · Có thể dùng nhiều lần liên tiếp để cộng dồn không giới hạn ảnh. Đơn sẽ tự chuyển sang **Đang chờ duyệt**.",
+        f"### 📎 Đã chọn đơn `{mission_id}` để bổ sung bằng chứng\n"
+        "> Dùng lệnh `/nopanh` để nộp thêm ảnh *(chỉ mình bạn thấy)*.\n"
+        "> Sau khi nộp đủ ảnh, bấm **`✅ XÁC NHẬN DONE`** để gửi duyệt lại!\n"
+        "-# Tối đa 10 ảnh/lần · Có thể dùng `/nopanh` nhiều lần liên tiếp trước khi bấm DONE.",
         ephemeral=True,
     )
 
@@ -486,7 +562,7 @@ async def _handle_manager_cancel_mission(
 
 class DynamicEventButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"ev_(?P<action>approve|reject|mgrcancel|supp|rejcancel|confirm|cancel):(?P<mission_id>[a-f0-9]+)",
+    template=r"ev_(?P<action>approve|reject|mgrcancel|supp|rejcancel|confirm|done|cancel):(?P<mission_id>[a-f0-9]+)",
 ):
     """Single-dispatch persistent button item for all mission interactions."""
 
@@ -533,12 +609,14 @@ class DynamicEventButton(
             await _handle_rejected_cancel_mission(bot, self.mission_id, interaction)
         elif self.action == "confirm":
             await _handle_confirm_mission(bot, self.mission_id, interaction)
+        elif self.action == "done":
+            await _handle_done_mission(bot, self.mission_id, interaction)
         elif self.action == "cancel":
             await _handle_cancel_mission(bot, self.mission_id, interaction)
 
 
 class MissionDecisionView(discord.ui.View):
-    """Ephemeral Confirm / Cancel buttons attached to a newly rolled mission."""
+    """Ephemeral Confirm / Done / Cancel buttons attached to a mission card."""
 
     def __init__(
         self,
@@ -557,6 +635,16 @@ class MissionDecisionView(discord.ui.View):
                     "confirm",
                     mission_id,
                     label="XÁC NHẬN",
+                    emoji="✅",
+                    style=discord.ButtonStyle.success,
+                )
+            )
+        else:
+            self.add_item(
+                DynamicEventButton(
+                    "done",
+                    mission_id,
+                    label="XÁC NHẬN DONE",
                     emoji="✅",
                     style=discord.ButtonStyle.success,
                 )
@@ -674,11 +762,11 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
             )
             return
 
-        if store.get_active_mission(user_id) is not None:
+        if store.get_working_mission(user_id) is not None:
             await interaction.response.send_message(
-                "### ⚠️ Bạn đang có nhiệm vụ chưa hoàn thành\n"
-                "> Mỗi thành viên chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần.\n"
-                "-# Hãy hoàn thành (được duyệt) hoặc hủy nhiệm vụ hiện tại trước khi nhận nhiệm vụ mới.",
+                "### ⚠️ Bạn đang có nhiệm vụ chưa xác nhận DONE\n"
+                "> Mỗi thành viên chỉ được làm **1 nhiệm vụ** tại một thời điểm.\n"
+                "-# Hãy nộp ảnh bằng `/nopanh` rồi bấm **XÁC NHẬN DONE** (để nhận ngay nhiệm vụ mới) hoặc bấm **HỦY BỎ**.",
                 ephemeral=True,
             )
             return
@@ -712,11 +800,11 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
             )
             await asyncio.sleep(2.5)
 
-            if store.get_active_mission(user_id) is not None or store.get_cooldown_remaining(user_id) > 0:
+            if store.get_working_mission(user_id) is not None or store.get_cooldown_remaining(user_id) > 0:
                 await interaction.edit_original_response(
                     content=(
                         "### ⚠️ Không thể nhận nhiệm vụ\n"
-                        "> Bạn đang có nhiệm vụ hiện tại hoặc đang trong thời gian chờ **10 phút** sau khi hủy."
+                        "> Bạn đang có nhiệm vụ chưa bấm DONE hoặc đang trong thời gian chờ **10 phút** sau khi hủy."
                     ),
                     view=None,
                 )
@@ -869,7 +957,7 @@ class EventPanelView(discord.ui.View):
             )
             return
 
-        existing = store.get_active_mission(user_id)
+        existing = store.get_working_mission(user_id)
         if existing is not None:
             points = store.get_player_points(existing.character_name)
             if existing.status == "offered":
@@ -880,16 +968,15 @@ class EventPanelView(discord.ui.View):
                     ephemeral=True,
                 )
             else:
-                status_text = {
-                    "accepted": "đang làm — hãy dùng `/nopanh` để nộp bằng chứng",
-                    "pending_review": "đang chờ quản lí duyệt — có thể dùng `/nopanh` để nộp thêm ảnh",
-                    "rejected": "cần bổ sung ảnh — hãy dùng `/nopanh` hoặc bấm Hủy",
-                }.get(existing.status, "chưa hoàn thành")
+                card = format_mission_card(existing, points, confirmed=True)
+                proof_note = (
+                    f"đã nộp **{len(existing.proof_urls)} ảnh** — bấm **`✅ XÁC NHẬN DONE`** bên dưới để gửi duyệt và nhận ngay nhiệm vụ mới!"
+                    if existing.proof_urls
+                    else "chưa nộp ảnh — hãy dùng `/nopanh` gửi ảnh rồi bấm **`✅ XÁC NHẬN DONE`** để mở khóa nhận nhiệm vụ mới!"
+                )
                 await interaction.response.send_message(
-                    f"### ⚠️ Bạn đang có nhiệm vụ chưa hoàn thành\n"
-                    f"> **Thành viên:** `{existing.character_name}`\n"
-                    f"> **Trạng thái:** {status_text}\n"
-                    "-# Mỗi thành viên chỉ được nhận 1 nhiệm vụ duy nhất mỗi lần. Hoàn thành (được duyệt) hoặc hủy để nhận nhiệm vụ mới.",
+                    f"> ⚠️ Bạn đang có **1 nhiệm vụ đang làm** ({proof_note})\n\n{card}",
+                    view=MissionDecisionView(self.bot, existing.mission_id, confirmed=True),
                     ephemeral=True,
                 )
             return

@@ -887,16 +887,40 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     assert store.get_cooldown_remaining(101, now_ts=1300.0) == 300
     assert store.get_cooldown_remaining(101, now_ts=1601.0) == 0
 
-    # Super hard (3 tasks, 6 pts) -> accept -> submit -> reject -> supplement -> approve
+    # Super hard (3 tasks, 6 pts) -> accept -> submit -> DONE -> reject -> supplement -> DONE -> approve
     m_super = await store.create_mission(
         user_id=202, discord_name="u2", character_name="Luon_Dung", tier="super_hard", now=t_start
     )
     assert len(m_super.tasks) == 3
     assert m_super.points == 6.0
     await store.accept_mission(m_super.mission_id, log_message_id=999, now=t_start)
-    submitted = await store.submit_proof(202, "https://cdn.example/proof1.png")
-    assert submitted is not None and submitted.status == "pending_review"
 
+    # Cannot mark DONE before uploading at least 1 proof image
+    assert await store.mark_mission_done(m_super.mission_id, 202) is None
+
+    submitted = await store.submit_proof(202, "https://cdn.example/proof1.png")
+    assert submitted is not None and submitted.status == "accepted"
+
+    # Still blocked from taking a 2nd mission BEFORE clicking DONE
+    with pytest.raises(ValueError, match="active mission"):
+        await store.create_mission(
+            user_id=202, discord_name="u2", character_name="Luon_Dung", tier="easy", now=t_start
+        )
+
+    done_super = await store.mark_mission_done(m_super.mission_id, 202)
+    assert done_super is not None and done_super.status == "pending_review"
+
+    # Once DONE (pending_review), user 202 can IMMEDIATELY take unlimited new missions!
+    m_second = await store.create_mission(
+        user_id=202, discord_name="u2", character_name="Luon_Dung", tier="easy", now=t_start
+    )
+    assert m_second.mission_id != m_super.mission_id
+    await store.accept_mission(m_second.mission_id, log_message_id=1000, now=t_start)
+    await store.submit_proof(202, "https://cdn.example/second1.png")
+    done_second = await store.mark_mission_done(m_second.mission_id, 202)
+    assert done_second is not None and store.get_pending_review_count(202) == 2
+
+    # Manager rejects m_super while m_second is also pending_review
     rejected = await store.reject_mission(m_super.mission_id, "Ảnh bị mờ")
     assert rejected is not None and rejected.status == "rejected"
     assert "Ảnh bị mờ" in format_public_result(
@@ -906,13 +930,16 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     supp = await store.submit_proofs(
         202,
         ["https://cdn.example/proof2.png", "https://cdn.example/proof3.png"],
+        mission_id=m_super.mission_id,
     )
-    assert supp is not None and len(supp.proof_urls) == 3 and supp.status == "pending_review"
+    assert supp is not None and len(supp.proof_urls) == 3 and supp.status == "rejected"
 
-    # Submitting additional proofs repeatedly while already pending_review accumulates without limit
+    # Submitting additional proofs repeatedly before DONE accumulates without limit
     more_batch = [f"https://cdn.example/proof{i}.png" for i in range(4, 15)]
-    supp_more = await store.submit_proofs(202, more_batch)
-    assert supp_more is not None and len(supp_more.proof_urls) == 14 and supp_more.status == "pending_review"
+    supp_more = await store.submit_proofs(202, more_batch, mission_id=m_super.mission_id)
+    assert supp_more is not None and len(supp_more.proof_urls) == 14
+    done_again = await store.mark_mission_done(m_super.mission_id, 202)
+    assert done_again is not None and done_again.status == "pending_review"
 
     approved_res = await store.approve_mission(m_super.mission_id)
     assert approved_res is not None
@@ -920,6 +947,11 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     assert player.points == 6.0
     assert player.super_hard_count == 1
     assert player.rewards == []
+    # Approving m_super must NOT disturb m_second which is still pending_review!
+    assert store.find_mission_by_id(m_second.mission_id) is not None
+    approved_second = await store.approve_mission(m_second.mission_id)
+    assert approved_second is not None
+    assert store.get_player_points("Luon_Dung") == 6.5
     assert store.get_active_mission(202) is None
     assert store.get_leaderboard()[0].name == "Luon_Dung"
     assert store.get_rewards_summary() == []
@@ -928,7 +960,7 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     cleared = await store.close_event()
     assert cleared == 0
     assert store.is_event_open(now=t_start) is False
-    assert store.get_player_points("Luon_Dung") == 6.0
+    assert store.get_player_points("Luon_Dung") == 6.5
     assert store.get_rewards_summary() == []
 
 
@@ -943,6 +975,7 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
         ReviewMissionView,
         _handle_approve_mission,
         _handle_confirm_mission,
+        _handle_done_mission,
     )
     from src.events import EventStore, VN_TZ
 
@@ -969,6 +1002,7 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     fake_bot.event_store = store
     fake_bot._event_processing_missions = set()
     fake_bot._event_rolling_users = set()
+    fake_bot._event_supplement_targets = {}
     fake_bot.is_event_manager = MagicMock(return_value=True)
     fake_bot.config = MagicMock(event_log_channel_id=111, event_channel_id=222)
 
@@ -977,8 +1011,12 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     review_labels = [child.item.label for child in review_view.children]
     assert review_labels == ["DUYỆT", "KHÔNG DUYỆT / BỔ SUNG", "HỦY NHIỆM VỤ"]
 
+    confirmed_view = MissionDecisionView(fake_bot, m1.mission_id, confirmed=True)
+    assert [child.item.label for child in confirmed_view.children] == ["XÁC NHẬN DONE", "HỦY BỎ"]
+
     for view_obj in (
         MissionDecisionView(fake_bot, m1.mission_id, confirmed=False),
+        confirmed_view,
         review_view,
         RejectedActionView(fake_bot, m1.mission_id),
     ):
@@ -1027,14 +1065,20 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     assert inter2.response.send_message.await_count == 1
     assert store.get_active_mission(501).status == "accepted"
 
-    # 4. Submit proofs -> approve succeeds cleanly, clears active mission so user can pick a new one
+    # 4. Submit proofs -> click XÁC NHẬN DONE -> unlocks user immediately -> manager approves cleanly
     await store.submit_proofs(501, ["https://cdn.example/a.png", "https://cdn.example/b.png"])
+    done_inter = make_interaction(501)
+    await _handle_done_mission(fake_bot, m1.mission_id, done_inter)
+    assert done_inter.response.defer.await_count == 1
+    assert store.find_mission_by_id(m1.mission_id).status == "pending_review"
+    assert store.get_working_mission(501) is None
+
     mgr_inter = make_interaction(999)
     await _handle_approve_mission(fake_bot, m1.mission_id, mgr_inter)
     assert mgr_inter.response.defer.await_count == 1
-    assert store.get_active_mission(501) is None
+    assert store.find_mission_by_id(m1.mission_id) is None
     assert store.get_player_points("Test_One") == 0.5
-    assert log_msg_obj.edit.await_count == 1
+    assert log_msg_obj.edit.await_count >= 2
     assert event_channel.send.await_count == 1
 
     # User can immediately roll a new mission after approval, and canceling enforces 10-min cooldown
@@ -1060,6 +1104,7 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     )
     await store.accept_mission(m3.mission_id, log_message_id=888, now=t_start)
     await store.submit_proofs(601, ["https://cdn.example/c.png"])
+    await store.mark_mission_done(m3.mission_id, 601)
     cancelled_by_mgr = await store.manager_cancel_mission(
         m3.mission_id, "Ảnh chụp không hợp lệ", now_ts=6000.0
     )
@@ -1126,6 +1171,9 @@ async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path)
     m.nhiemvu_quota = 6
     await store.accept_mission(m.mission_id, now=day1)
     await store.submit_proof(777, "https://cdn.example/nv.png")
+    await store.mark_mission_done(m.mission_id, 777)
+    # In-flight pending_review mission reserves its /nhiemvu quota immediately
+    assert store.get_daily_nhiemvu_remaining(777, now=day1) == 4
     await store.approve_mission(m.mission_id, now=day1)
 
     assert store.get_daily_nhiemvu_used(777, now=day1) == 6

@@ -28,6 +28,7 @@ from src.config import BotConfig
 from src.event_views import (
     DynamicEventButton,
     EventPanelView,
+    MissionDecisionView,
     ReviewMissionView,
     _fetch_text_channel,
     _sync_proof_log_messages,
@@ -398,6 +399,7 @@ class DiscordGeminiBot(commands.Bot):
         self._pending_event_close: dict[tuple[int, int], float] = {}
         self._event_rolling_users: set[int] = set()
         self._event_processing_missions: set[str] = set()
+        self._event_supplement_targets: dict[int, str] = {}
         self.ai_service = ai_service or GeminiChatService(
             api_key=config.gemini_api_key,
             model=config.gemini_model,
@@ -1314,8 +1316,19 @@ class DiscordGeminiBot(commands.Bot):
             anh_9: discord.Attachment | None = None,
             anh_10: discord.Attachment | None = None,
         ) -> None:
-            mission = self.event_store.get_active_mission(interaction.user.id)
-            if mission is None or mission.status not in ("accepted", "rejected", "pending_review"):
+            target_id = self._event_supplement_targets.get(interaction.user.id)
+            mission = None
+            if target_id is not None:
+                cand = self.event_store.find_mission_by_id(target_id)
+                if cand is not None and cand.user_id == interaction.user.id and cand.status == "rejected":
+                    mission = cand
+                else:
+                    self._event_supplement_targets.pop(interaction.user.id, None)
+
+            if mission is None:
+                mission = self.event_store.get_active_mission(interaction.user.id)
+
+            if mission is None or mission.status not in ("accepted", "rejected"):
                 await interaction.response.send_message(
                     "Bạn hiện không có nhiệm vụ nào đang làm hoặc cần bổ sung ảnh. Hãy nhận & bấm **XÁC NHẬN** nhiệm vụ trước nhé!",
                     ephemeral=True,
@@ -1348,22 +1361,32 @@ class DiscordGeminiBot(commands.Bot):
             try:
                 await interaction.response.defer(ephemeral=True, thinking=True)
                 valid_urls = [a.url for a in attachments]
-                updated = await self.event_store.submit_proofs(interaction.user.id, valid_urls)
+                updated = await self.event_store.submit_proofs(
+                    interaction.user.id,
+                    valid_urls,
+                    mission_id=mission.mission_id,
+                )
                 if updated is None:
                     await interaction.followup.send(
                         "Không thể cập nhật bằng chứng cho nhiệm vụ hiện tại.", ephemeral=True
                     )
                     return
 
-                review_view = ReviewMissionView(self, updated.mission_id)
-                await _sync_proof_log_messages(self, updated, "Đang chờ duyệt", view=review_view)
+                status_in_log = (
+                    "Không duyệt / Bổ sung (đang bổ sung ảnh — chờ DONE)"
+                    if updated.status == "rejected"
+                    else "Đã nhận và đang làm (đã nộp ảnh — chờ DONE)"
+                )
+                await _sync_proof_log_messages(self, updated, status_in_log, view=None)
 
+                done_view = MissionDecisionView(self, updated.mission_id, confirmed=True)
                 await interaction.followup.send(
-                    "### ✅ Đã nộp ảnh bằng chứng\n"
-                    f"> **Thành viên:** `{updated.character_name}`\n"
+                    "### 📎 Đã thêm ảnh bằng chứng\n"
+                    f"> **Thành viên:** `{updated.character_name}` · **Mã đơn:** `{updated.mission_id}`\n"
                     f"> **Vừa nộp:** **{len(valid_urls)} ảnh** · **Tổng cộng:** **{len(updated.proof_urls)} ảnh**\n"
-                    "> **Trạng thái:** **Đang chờ duyệt**\n"
-                    "-# Bạn vẫn có thể gọi tiếp `/nopanh` nếu cần nộp thêm ảnh bổ sung.",
+                    "> **Bước tiếp theo:** Nếu đã nộp đủ ảnh, hãy bấm **`✅ XÁC NHẬN DONE`** bên dưới để gửi duyệt và **mở khóa nhận ngay nhiệm vụ mới**!\n"
+                    "-# Nếu còn thiếu ảnh, bạn cứ gọi tiếp `/nopanh` trước khi bấm **XÁC NHẬN DONE**.",
+                    view=done_view,
                     ephemeral=True,
                 )
             finally:
