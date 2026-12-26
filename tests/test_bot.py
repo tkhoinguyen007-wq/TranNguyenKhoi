@@ -1134,11 +1134,12 @@ async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path)
         easy_seen.update(t_e)
 
         t_h, q_h = generate_mission_tasks("hard", remaining_nhiemvu=10, rng=rng)
-        assert len(t_h) == 2 and q_h <= 4
+        assert len(t_h) == 2 and q_h <= 5
         hard_seen.update(t_h)
 
         t_s, q_s = generate_mission_tasks("super_hard", remaining_nhiemvu=10, rng=rng)
         assert len(t_s) == 3 and q_s <= 8
+        assert all("Job Pizza" not in t and "Job Grab" not in t for t in t_s)
         super_seen.update(t_s)
 
     assert len(easy_seen) >= 12
