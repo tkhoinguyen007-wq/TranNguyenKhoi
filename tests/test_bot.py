@@ -1008,7 +1008,9 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     fake_bot._event_rolling_users = set()
     fake_bot._event_supplement_targets = {}
     fake_bot.is_event_manager = MagicMock(return_value=True)
-    fake_bot.config = MagicMock(event_log_channel_id=111, event_channel_id=222)
+    fake_bot.config = MagicMock(
+        event_log_channel_id=111, event_channel_id=222, event_result_channel_id=333
+    )
 
     vs = ViewStore(MagicMock())
     review_view = ReviewMissionView(fake_bot, m1.mission_id)
@@ -1043,8 +1045,10 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
 
     event_channel = MagicMock()
     event_channel.send = AsyncMock()
+    result_channel = MagicMock()
+    result_channel.send = AsyncMock()
     fake_bot.get_channel = MagicMock(
-        side_effect=lambda cid: log_channel if cid == 111 else event_channel
+        side_effect=lambda cid: {111: log_channel, 222: event_channel, 333: result_channel}.get(cid)
     )
 
     def make_interaction(uid: int):
@@ -1083,7 +1087,8 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     assert store.find_mission_by_id(m1.mission_id) is None
     assert store.get_player_points("Test_One") == 0.5
     assert log_msg_obj.edit.await_count >= 2
-    assert event_channel.send.await_count == 1
+    assert result_channel.send.await_count == 1
+    assert event_channel.send.await_count == 0
 
     # User can immediately roll a new mission after approval, and canceling enforces 5-min cooldown
     m2 = await store.create_mission(

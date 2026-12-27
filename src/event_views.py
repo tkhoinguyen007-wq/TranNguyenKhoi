@@ -169,9 +169,14 @@ async def _send_public_event_notice(
     reason: str | None = None,
     view: discord.ui.View | None = None,
 ) -> None:
-    """Post approval / rejection / cancellation announcement to #nhan-nv-su-kien."""
-    event_channel = await _fetch_text_channel(bot, bot.config.event_channel_id)
-    if event_channel is None:
+    """Post approval / rejection / cancellation announcement to #khu-vuc-su-kien."""
+    target_channel_id = (
+        bot.config.event_result_channel_id
+        if bot.config.event_result_channel_id is not None
+        else bot.config.event_channel_id
+    )
+    result_channel = await _fetch_text_channel(bot, target_channel_id)
+    if result_channel is None:
         return
     content = format_public_result(
         mission,
@@ -180,9 +185,9 @@ async def _send_public_event_notice(
         reason=reason,
     )
     try:
-        await event_channel.send(content=content, view=view)
+        await result_channel.send(content=content, view=view)
     except (discord.Forbidden, discord.HTTPException):
-        logger.warning("Could not send public event notice to channel %s", bot.config.event_channel_id)
+        logger.warning("Could not send public event notice to channel %s", target_channel_id)
 
 
 async def _handle_confirm_mission(

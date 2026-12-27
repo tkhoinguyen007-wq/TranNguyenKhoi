@@ -30,6 +30,7 @@ class BotConfig:
     ai_chat_channel_id: int | None = 1573406966771097700
     knowledge_channel_id: int | None = 1572937441453539338
     event_channel_id: int | None = 1583904243142754416
+    event_result_channel_id: int | None = 1586639651832336516
     event_log_channel_id: int | None = 1583905468873703704
     manager_role_name: str = "Manager Department"
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
@@ -101,6 +102,18 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("EVENT_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
+        raw_event_result_channel = os.getenv(
+            "EVENT_RESULT_CHANNEL_ID", "1586639651832336516"
+        ).strip()
+        event_result_channel_id: int | None = None
+        if raw_event_result_channel and raw_event_result_channel.lower() not in ("none", "off", "0"):
+            try:
+                event_result_channel_id = int(raw_event_result_channel)
+            except ValueError as exc:
+                raise ValueError(
+                    "EVENT_RESULT_CHANNEL_ID must be a numeric Discord channel ID."
+                ) from exc
+
         raw_event_log_channel = os.getenv("EVENT_LOG_CHANNEL_ID", "1583905468873703704").strip()
         event_log_channel_id: int | None = None
         if raw_event_log_channel and raw_event_log_channel.lower() not in ("none", "off", "0"):
@@ -144,6 +157,7 @@ class BotConfig:
             ai_chat_channel_id=ai_chat_channel_id,
             knowledge_channel_id=knowledge_channel_id,
             event_channel_id=event_channel_id,
+            event_result_channel_id=event_result_channel_id,
             event_log_channel_id=event_log_channel_id,
             manager_role_name=manager_role_name,
             manager_usernames=manager_usernames,

@@ -1472,7 +1472,12 @@ class DiscordGeminiBot(commands.Bot):
                 f"> **Lý do:** {clean_reason}"
             )
 
-            for channel_id in (self.config.event_log_channel_id, self.config.event_channel_id):
+            result_ch_id = (
+                self.config.event_result_channel_id
+                if self.config.event_result_channel_id is not None
+                else self.config.event_channel_id
+            )
+            for channel_id in (self.config.event_log_channel_id, result_ch_id):
                 ch = await _fetch_text_channel(self, channel_id)
                 if ch is not None:
                     try:
