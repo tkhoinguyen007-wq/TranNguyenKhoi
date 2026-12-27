@@ -974,10 +974,13 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     from unittest.mock import AsyncMock, MagicMock
     from discord.ui.view import ViewStore
     from src.event_views import (
+        ConfirmCancelMissionView,
         MissionDecisionView,
         RejectedActionView,
         ReviewMissionView,
+        _execute_cancel_mission,
         _handle_approve_mission,
+        _handle_cancel_mission,
         _handle_confirm_mission,
         _handle_done_mission,
     )
@@ -1022,9 +1025,13 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     nopanh_view = MissionDecisionView(fake_bot, m1.mission_id, confirmed=True, allow_cancel=False)
     assert [child.item.label for child in nopanh_view.children] == ["XÁC NHẬN DONE"]
 
+    confirm_cancel_view = ConfirmCancelMissionView(fake_bot, m1.mission_id)
+    assert [child.item.label for child in confirm_cancel_view.children] == ["XÁC NHẬN", "HỦY"]
+
     for view_obj in (
         MissionDecisionView(fake_bot, m1.mission_id, confirmed=False),
         confirmed_view,
+        confirm_cancel_view,
         review_view,
         RejectedActionView(fake_bot, m1.mission_id),
     ):
@@ -1101,12 +1108,27 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     m2 = await store.create_mission(
         user_id=501, discord_name="u501", character_name="Test_One", tier="easy", now=t_start
     )
-    await store.cancel_mission(501, now_ts=5000.0, mission_id=m2.mission_id)
+    # Clicking HỦY NHIỆM VỤ first opens confirmation (does NOT cancel yet), then XÁC NHẬN cancels it
+    cancel_prompt_inter = make_interaction(501)
+    await _handle_cancel_mission(fake_bot, m2.mission_id, cancel_prompt_inter)
+    assert store.find_mission_by_id(m2.mission_id) is not None
+    assert cancel_prompt_inter.response.send_message.await_count == 1
+    assert "5 phút" in cancel_prompt_inter.response.send_message.call_args.args[0]
+
+    cancel_ok_inter = make_interaction(501)
+    await _execute_cancel_mission(fake_bot, m2.mission_id, cancel_ok_inter)
+    assert store.find_mission_by_id(m2.mission_id) is None
+
+    # Test cooldown timing deterministically via store.cancel_mission
+    m2_cd = await store.create_mission(
+        user_id=502, discord_name="u502", character_name="Test_CD", tier="easy", now=t_start
+    )
+    await store.cancel_mission(502, now_ts=5000.0, mission_id=m2_cd.mission_id)
     with pytest.raises(ValueError, match="cooldown"):
         await store.create_mission(
-            user_id=501,
-            discord_name="u501",
-            character_name="Test_One",
+            user_id=502,
+            discord_name="u502",
+            character_name="Test_CD",
             tier="easy",
             now=t_start,
             now_ts=5150.0,
