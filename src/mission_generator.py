@@ -3,9 +3,9 @@
 Uses real server job rates (times, SAD payouts, 30-fish bag cap & fish rarity,
 8-gemstone price table & rarity, 6x2pt + 4x5pt `/nhiemvu` daily cap, and
 per-trip screenshot practicality) combined with 14 side missions:
-- easy:       3-5 minutes  (1 main job + 1 side task)
-- hard:       10-45 minutes (1 main job + 1 side task)
-- super_hard: 1-2 hours    (2 distinct main jobs + 1 side task; avoids 20+ screenshot spam)
+- easy:       3-5 minutes   (1 main job + 1 side task)
+- hard:       30-45 minutes (1 main job + 1 side task; avoids 15+ screenshot spam)
+- super_hard: 1-2 hours     (2 distinct main jobs + 1 side task; avoids screenshot spam)
 """
 
 from __future__ import annotations
@@ -75,7 +75,8 @@ def _fmt_sad(amount: int) -> str:
 # ---------------------------------------------------------------------------
 
 def _gen_pizza(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 2 min / trip = 5K SAD; per-trip screenshot -> keep to easy (2 trips) & hard (5-8 trips)
+    # 2 min / trip = 5K SAD; per-trip screenshot -> ideal for easy (2 trips = 4m),
+    # skip in hard (30-45m = 15-22 screenshots) & super_hard to avoid screenshot spam
     if tier == "easy":
         trips = 2
         sad = trips * 5000
@@ -88,20 +89,6 @@ def _gen_pizza(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="pizza", est_minutes=4.0)
 
-    if tier == "hard":
-        trips = rng.randint(5, 8)
-        sad = trips * 5000
-        est = trips * 2.0
-        text = rng.choice(
-            [
-                f"Làm Job Pizza: hoàn thành {trips} chuyến giao bánh (chụp ảnh từng chuyến).",
-                f"Chạy Job Pizza thu về tổng cộng {_fmt_sad(sad)} ({trips} chuyến).",
-                f"Giao thành công {trips} đơn Pizza (tương đương {_fmt_sad(sad)}).",
-            ]
-        )
-        return GeneratedTask(text=text, job_key="pizza", est_minutes=est)
-
-    # Skip Pizza in super_hard to avoid forcing 20+ per-trip screenshots
     return None
 
 
@@ -126,12 +113,13 @@ def _gen_nhiemvu(
         return GeneratedTask(text=text, job_key="nhiemvu", est_minutes=4.0, nhiemvu_quota=1)
 
     if tier == "hard":
-        if remaining_nhiemvu < 2:
+        # 30-45 min window
+        if remaining_nhiemvu < 3:
             return None
         variants: list[GeneratedTask] = []
         if fresh_day:
             # Guaranteed 4x5pt and 6x2pt available on a fresh day
-            k5 = rng.randint(2, 3)
+            k5 = rng.randint(3, 4)
             variants.append(
                 GeneratedTask(
                     text=rng.choice(
@@ -145,31 +133,32 @@ def _gen_nhiemvu(
                     nhiemvu_quota=k5,
                 )
             )
-            k2 = rng.randint(3, 5)
             variants.append(
                 GeneratedTask(
-                    text=f"Mở `/nhiemvu` và hoàn thành {k2} nhiệm vụ mức 2 điểm (đạt {k2 * 2} điểm `/nhiemvu`).",
+                    text="Mở `/nhiemvu` và hoàn thành 2 nhiệm vụ loại 5 điểm + 3 nhiệm vụ loại 2 điểm (tổng 5 NV).",
                     job_key="nhiemvu",
-                    est_minutes=k2 * 4.0,
-                    nhiemvu_quota=k2,
+                    est_minutes=32.0,
+                    nhiemvu_quota=5,
                 )
             )
-        max_any = min(4, remaining_nhiemvu)
-        k_any = rng.randint(2, max_any)
-        variants.append(
-            GeneratedTask(
-                text=f"Làm Job Nhiệm vụ hằng ngày: hoàn thành {k_any} nhiệm vụ bất kỳ trong bảng `/nhiemvu`.",
-                job_key="nhiemvu",
-                est_minutes=k_any * 6.5,
-                nhiemvu_quota=k_any,
+        if remaining_nhiemvu >= 5:
+            k_any = rng.randint(5, min(6, remaining_nhiemvu))
+            variants.append(
+                GeneratedTask(
+                    text=f"Làm Job Nhiệm vụ hằng ngày: hoàn thành {k_any} nhiệm vụ bất kỳ trong bảng `/nhiemvu`.",
+                    job_key="nhiemvu",
+                    est_minutes=k_any * 6.5,
+                    nhiemvu_quota=k_any,
+                )
             )
-        )
+        if not variants:
+            return None
         return rng.choice(variants)
 
-    # super_hard: needs at least 5 remaining today (5-8 tasks, ~33-52 min; only 1 screenshot of /nhiemvu)
-    if remaining_nhiemvu < 5:
+    # super_hard: needs at least 6 remaining today (6-8 tasks, ~40-52 min; only 1 screenshot of /nhiemvu)
+    if remaining_nhiemvu < 6:
         return None
-    k = rng.randint(5, min(8, remaining_nhiemvu))
+    k = rng.randint(6, min(8, remaining_nhiemvu))
     est = k * 6.5
     choices = [
         f"Cày Job Nhiệm vụ hằng ngày: hoàn thành {k} nhiệm vụ trong bảng `/nhiemvu`.",
@@ -177,16 +166,16 @@ def _gen_nhiemvu(
     ]
     if fresh_day:
         choices.append(
-            "Mở `/nhiemvu` và hoàn thành đủ 4 nhiệm vụ loại 5 điểm + ít nhất 2 nhiệm vụ loại 2 điểm (tổng 6 NV)."
+            "Mở `/nhiemvu` và hoàn thành đủ 4 nhiệm vụ loại 5 điểm + 3 nhiệm vụ loại 2 điểm (tổng 7 NV)."
         )
     chosen = rng.choice(choices)
-    quota = 6 if "4 nhiệm vụ loại 5 điểm" in chosen else k
-    est_val = 48.0 if quota == 6 and "4 nhiệm vụ loại 5 điểm" in chosen else est
-    return GeneratedTask(text=chosen, job_key="nhiemvu", est_minutes=est_val, nhiemvu_quota=quota)
+    if "4 nhiệm vụ loại 5 điểm" in chosen:
+        return GeneratedTask(text=chosen, job_key="nhiemvu", est_minutes=52.0, nhiemvu_quota=7)
+    return GeneratedTask(text=chosen, job_key="nhiemvu", est_minutes=est, nhiemvu_quota=k)
 
 
 def _gen_daukhi(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 5-7 min / trip = 10K SAD
+    # 5-7 min / trip (~6m) = 10K SAD
     if tier == "easy":
         text = rng.choice(
             [
@@ -197,7 +186,8 @@ def _gen_daukhi(tier: str, rng: random.Random) -> GeneratedTask | None:
         return GeneratedTask(text=text, job_key="daukhi", est_minutes=5.0)
 
     if tier == "hard":
-        trips = rng.randint(2, 5)
+        # 30-42 min -> 5-7 trips
+        trips = rng.randint(5, 7)
         sad = trips * 10000
         est = trips * 6.0
         text = rng.choice(
@@ -209,7 +199,8 @@ def _gen_daukhi(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="daukhi", est_minutes=est)
 
-    trips = rng.randint(6, 8)
+    # super_hard: 42-54 min -> 7-9 trips
+    trips = rng.randint(7, 9)
     sad = trips * 10000
     est = trips * 6.0
     text = rng.choice(
@@ -222,12 +213,13 @@ def _gen_daukhi(tier: str, rng: random.Random) -> GeneratedTask | None:
 
 
 def _gen_cuuhoa(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 7-8 min / run = 20K-30K SAD -> hard & super_hard only
+    # 7-8 min / run (~7.5m) = 20K-30K SAD -> hard & super_hard only
     if tier == "easy":
         return None
 
     if tier == "hard":
-        runs = rng.randint(2, 4)
+        # 30-45 min -> 4-6 runs
+        runs = rng.randint(4, 6)
         sad = runs * 25000
         est = runs * 7.5
         text = rng.choice(
@@ -239,7 +231,8 @@ def _gen_cuuhoa(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="cuuhoa", est_minutes=est)
 
-    runs = rng.randint(5, 7)
+    # super_hard: 45-52.5 min -> 6-7 runs
+    runs = rng.randint(6, 7)
     sad = runs * 25000
     est = runs * 7.5
     text = rng.choice(
@@ -257,7 +250,8 @@ def _gen_nongdan(tier: str, rng: random.Random) -> GeneratedTask | None:
         return None
 
     if tier == "hard":
-        cycles = rng.randint(2, 4)
+        # 30-45 min -> 4-6 cycles
+        cycles = rng.randint(4, 6)
         sad = cycles * 45000
         est = cycles * 7.5
         text = rng.choice(
@@ -269,7 +263,8 @@ def _gen_nongdan(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="nongdan", est_minutes=est)
 
-    cycles = rng.randint(5, 7)
+    # super_hard: 45-52.5 min -> 6-7 cycles
+    cycles = rng.randint(6, 7)
     sad = cycles * 45000
     est = cycles * 7.5
     text = rng.choice(
@@ -282,12 +277,13 @@ def _gen_nongdan(tier: str, rng: random.Random) -> GeneratedTask | None:
 
 
 def _gen_truck(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 8-10 min / trip = 10K SAD -> hard & super_hard only
+    # 8-10 min / trip (~9m) = 10K SAD -> hard & super_hard only
     if tier == "easy":
         return None
 
     if tier == "hard":
-        trips = rng.randint(2, 4)
+        # 36-45 min -> 4-5 trips
+        trips = rng.randint(4, 5)
         sad = trips * 10000
         est = trips * 9.0
         text = rng.choice(
@@ -299,6 +295,7 @@ def _gen_truck(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="truck", est_minutes=est)
 
+    # super_hard: 45-54 min -> 5-6 trips
     trips = rng.randint(5, 6)
     sad = trips * 10000
     est = trips * 9.0
@@ -312,7 +309,8 @@ def _gen_truck(tier: str, rng: random.Random) -> GeneratedTask | None:
 
 
 def _gen_grab(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 2K-3K SAD / passenger; ~9 min = 10K SAD; per-trip screenshot -> keep to easy (2) & hard (5-8)
+    # 2K-3K SAD / passenger; ~9 min = 10K SAD; per-trip screenshot -> ideal for easy (2 passengers),
+    # skip in hard (30-45m = 13-20 screenshots) & super_hard to avoid screenshot spam
     if tier == "easy":
         text = rng.choice(
             [
@@ -322,24 +320,11 @@ def _gen_grab(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="grab", est_minutes=4.5)
 
-    if tier == "hard":
-        passengers = rng.randint(5, 8)
-        sad = rng.choice([15000, 20000])
-        est = max(13.5, passengers * 2.25)
-        text = rng.choice(
-            [
-                f"Làm Job Grab: chạy xe kiếm đủ {_fmt_sad(sad)} từ tiền cước khách.",
-                f"Chạy Job Grab đón và trả thành công {passengers} lượt khách.",
-            ]
-        )
-        return GeneratedTask(text=text, job_key="grab", est_minutes=est)
-
-    # Skip Grab in super_hard to avoid forcing 16-22 per-trip screenshots
     return None
 
 
 def _gen_cauca(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 10 min = 1 full bag (30 fish, ~3 fish/min); higher price = much lower drop rate
+    # 10 min = 1 full bag (30 fish, ~3 fish/min, avg ~121.8K SAD); higher price = lower drop rate
     if tier == "easy":
         count = rng.randint(10, 15)
         fish_name, fish_price = rng.choice(COMMON_FISH)
@@ -359,15 +344,16 @@ def _gen_cauca(tier: str, rng: random.Random) -> GeneratedTask | None:
         return rng.choice(variants)
 
     if tier == "hard":
-        bags = rng.randint(1, 3)
+        # 30-42 min -> 3-4 full bags (90-120 fish) / 350K-450K SAD / medium fish / 1 rare fish
+        bags = rng.randint(3, 4)
         bag_fish = bags * FISH_BAG_CAPACITY
-        sad = rng.choice([120000, 150000, 180000, 220000, 250000])
+        sad = rng.choice([350000, 400000, 450000])
         med_name, med_price = rng.choice(MEDIUM_FISH)
-        med_qty = rng.randint(2, 4)
+        med_qty = rng.randint(4, 6)
         rare_name, rare_price = rng.choice(RARE_FISH)
         variants = [
             GeneratedTask(
-                text=f"Làm Job Ngư dân (Câu cá): câu đầy {bags} túi cá ({bag_fish} con — mỗi túi 30/30 con).",
+                text=f"Làm Job Ngư dân (Câu cá): câu đầy {bags} túi cá ({bag_fish} con — chụp ảnh mỗi túi 30/30).",
                 job_key="cauca",
                 est_minutes=bags * 10.0,
             ),
@@ -379,20 +365,20 @@ def _gen_cauca(tier: str, rng: random.Random) -> GeneratedTask | None:
             GeneratedTask(
                 text=f"Đi câu cá (Job Ngư dân) và câu trúng {med_qty} con {med_name} ({med_price}/con).",
                 job_key="cauca",
-                est_minutes=20.0,
+                est_minutes=34.0,
             ),
             GeneratedTask(
                 text=f"Thử vận may tại Job Ngư dân: câu trúng ít nhất 1 con {rare_name} ({rare_price}/con — cá hiếm).",
                 job_key="cauca",
-                est_minutes=25.0,
+                est_minutes=35.0,
             ),
         ]
         return rng.choice(variants)
 
-    # super_hard: 35-50 min (only 1-5 bag screenshots!)
-    bags = rng.randint(3, 5)
+    # super_hard: 42-55 min (only 1-5 bag screenshots!)
+    bags = rng.randint(4, 5)
     bag_fish = bags * FISH_BAG_CAPACITY
-    sad = rng.choice([350000, 400000, 450000, 500000])
+    sad = rng.choice([480000, 520000, 580000])
     rare_a, rare_b = rng.sample(RARE_FISH, k=2)
     rare_single, rare_single_price = rng.choice(RARE_FISH)
     rare_qty = 2 if rare_single == "Cá kiếm" else rng.randint(2, 3)
@@ -410,7 +396,7 @@ def _gen_cauca(tier: str, rng: random.Random) -> GeneratedTask | None:
         GeneratedTask(
             text=f"Săn cá hiếm tại Job Ngư dân: câu trúng {rare_qty} con {rare_single} ({rare_single_price}/con).",
             job_key="cauca",
-            est_minutes=45.0,
+            est_minutes=48.0,
         ),
         GeneratedTask(
             text=(
@@ -418,19 +404,20 @@ def _gen_cauca(tier: str, rng: random.Random) -> GeneratedTask | None:
                 f"1 con {rare_a[0]} ({rare_a[1]}) và 1 con {rare_b[0]} ({rare_b[1]})."
             ),
             job_key="cauca",
-            est_minutes=48.0,
+            est_minutes=50.0,
         ),
     ]
     return rng.choice(variants)
 
 
 def _gen_thodien(tier: str, rng: random.Random) -> GeneratedTask | None:
-    # 10-12 min / run = 20K SAD (net ~15K after 5K truck rent) -> hard & super_hard only
+    # 10-12 min / run (~11m) = 20K SAD (net ~15K after 5K truck rent) -> hard & super_hard only
     if tier == "easy":
         return None
 
     if tier == "hard":
-        runs = rng.randint(1, 3)
+        # 33-44 min -> 3-4 runs
+        runs = rng.randint(3, 4)
         sad = runs * 20000
         est = runs * 11.0
         text = rng.choice(
@@ -441,6 +428,7 @@ def _gen_thodien(tier: str, rng: random.Random) -> GeneratedTask | None:
         )
         return GeneratedTask(text=text, job_key="thodien", est_minutes=est)
 
+    # super_hard: 44-55 min -> 4-5 runs
     runs = rng.randint(4, 5)
     sad = runs * 20000
     est = runs * 11.0
@@ -468,22 +456,22 @@ def _gen_vesinh(tier: str, rng: random.Random) -> GeneratedTask | None:
         return GeneratedTask(text=text, job_key="vesinh", est_minutes=est)
 
     if tier == "hard":
-        kg = rng.choice([500, 750, 1000, 1200])
-        trucks = kg // 500
+        # 34-45 min -> 3-4 full trucks (1,500-2,000 kg)
+        trucks = rng.randint(3, 4)
+        kg = trucks * 500
         sad = round((kg * 149) / 1000) * 1000
         est = round(kg / 44.6, 1)
-        choices = [
-            f"Làm Job Vệ sinh: thu gom tổng cộng {kg:,}kg rác và trả rác nhận lương.",
-            f"Chạy Job Vệ sinh kiếm đủ {_fmt_sad(sad)} tiền thu gom rác.",
-        ]
-        if kg % 500 == 0:
-            choices.append(
-                f"Làm Job Vệ sinh: gom đầy {trucks} xe rác (mỗi xe 500kg — tổng {kg:,}kg)."
-            )
-        return GeneratedTask(text=rng.choice(choices), job_key="vesinh", est_minutes=est)
+        text = rng.choice(
+            [
+                f"Làm Job Vệ sinh: gom đầy {trucks} xe rác (mỗi xe 500kg — tổng {kg:,}kg).",
+                f"Chạy Job Vệ sinh thu gom tổng cộng {kg:,}kg rác và trả rác nhận lương.",
+                f"Làm Job Vệ sinh kiếm đủ {_fmt_sad(sad)} tiền thu gom rác.",
+            ]
+        )
+        return GeneratedTask(text=text, job_key="vesinh", est_minutes=est)
 
-    # super_hard: 1,500-2,000 kg (3-4 full trucks -> only 3-4 screenshots!)
-    trucks = rng.randint(3, 4)
+    # super_hard: 45-56 min -> 4-5 full trucks (2,000-2,500 kg)
+    trucks = rng.randint(4, 5)
     kg = trucks * 500
     sad = round((kg * 149) / 1000) * 1000
     est = round(kg / 44.6, 1)
@@ -513,10 +501,10 @@ def _gen_daquy(tier: str, rng: random.Random) -> GeneratedTask | None:
         return GeneratedTask(text=text, job_key="daquy", est_minutes=est)
 
     if tier == "hard":
-        full_qty = rng.choice([15, 18, 20, 24])
-        raw_qty = rng.choice([50, 60, 75])
-        med_gem, med_price = rng.choice(COMMON_GEMS + MEDIUM_GEMS)
-        med_qty = rng.randint(2, 4)
+        # 30-42 min -> 20-28 full gems / 3-5 medium gems / 1 rare gem (Sapphire/Ruby)
+        full_qty = rng.choice([20, 22, 25, 28])
+        med_gem, med_price = rng.choice(MEDIUM_GEMS)
+        med_qty = rng.randint(3, 5)
         rare_gem, rare_price = rng.choice(RARE_GEMS)
         variants = [
             GeneratedTask(
@@ -528,17 +516,12 @@ def _gen_daquy(tier: str, rng: random.Random) -> GeneratedTask | None:
                 est_minutes=round(full_qty * 1.5, 1),
             ),
             GeneratedTask(
-                text=f"Cày tại khu Khai thác đá quý: đào đủ {raw_qty} cục đá thô.",
-                job_key="daquy",
-                est_minutes=round(raw_qty * 0.25, 1),
-            ),
-            GeneratedTask(
                 text=(
                     f"Làm Job Khai thác đá quý: rửa và nung ra đủ {med_qty} viên "
                     f"{med_gem} ({med_price}/viên) trong bảng đá quý."
                 ),
                 job_key="daquy",
-                est_minutes=22.0,
+                est_minutes=34.0,
             ),
             GeneratedTask(
                 text=(
@@ -546,15 +529,15 @@ def _gen_daquy(tier: str, rng: random.Random) -> GeneratedTask | None:
                     f"{rare_gem} ({rare_price}/viên — đá hiếm)."
                 ),
                 job_key="daquy",
-                est_minutes=30.0,
+                est_minutes=36.0,
             ),
         ]
         return rng.choice(variants)
 
-    # super_hard: 42-55 min (only 1-2 screenshots of gem table!)
+    # super_hard: 45-56 min (only 1-2 screenshots of gem table!)
     full_qty = rng.choice([30, 35, 40])
     rare_gem, rare_price = rng.choice(RARE_GEMS)
-    sad = rng.choice([150000, 180000, 200000])
+    sad = rng.choice([180000, 200000, 240000])
     variants = [
         GeneratedTask(
             text=(
@@ -570,7 +553,7 @@ def _gen_daquy(tier: str, rng: random.Random) -> GeneratedTask | None:
                 f"({rare_price}/viên) trong bảng đá quý."
             ),
             job_key="daquy",
-            est_minutes=45.0,
+            est_minutes=48.0,
         ),
         GeneratedTask(
             text=(
@@ -578,7 +561,7 @@ def _gen_daquy(tier: str, rng: random.Random) -> GeneratedTask | None:
                 "1 viên Sapphire ($8,200) và 1 viên Ruby ($10,000)."
             ),
             job_key="daquy",
-            est_minutes=48.0,
+            est_minutes=50.0,
         ),
         GeneratedTask(
             text=(
@@ -586,12 +569,12 @@ def _gen_daquy(tier: str, rng: random.Random) -> GeneratedTask | None:
                 f"{MYTHIC_GEM[0]} ({MYTHIC_GEM[1]}/viên — siêu hiếm)."
             ),
             job_key="daquy",
-            est_minutes=50.0,
+            est_minutes=52.0,
         ),
         GeneratedTask(
             text=f"Làm Job Khai thác đá quý: đào, nung và bán đá quý thu về tổng cộng {_fmt_sad(sad)}.",
             job_key="daquy",
-            est_minutes=45.0,
+            est_minutes=48.0,
         ),
     ]
     return rng.choice(variants)
@@ -693,7 +676,7 @@ def _gen_side_task(tier: str, rng: random.Random) -> GeneratedTask:
             ),
         ]
         key, text = rng.choice(pool)
-        return GeneratedTask(text=text, job_key=key, est_minutes=4.0)
+        return GeneratedTask(text=text, job_key=key, est_minutes=3.0)
 
     # super_hard
     nb = rng.randint(4, 5)
@@ -775,7 +758,7 @@ def generate_mission_tasks(
         chosen_main = r.choice(candidates)
         return [chosen_main.text, side_task.text], chosen_main.nhiemvu_quota
 
-    # super_hard: pick 2 distinct main jobs whose combined time fits 60-118 min (1-2h)
+    # super_hard: pick 2 distinct main jobs whose combined time fits 70-118 min (1-2h)
     best_pair: tuple[GeneratedTask, GeneratedTask] | None = None
     for _ in range(40):
         candidates = [task for fn in main_builders if (task := fn()) is not None]
@@ -787,7 +770,7 @@ def generate_mission_tasks(
         if (m1.nhiemvu_quota + m2.nhiemvu_quota) > rem:
             continue
         total_est = m1.est_minutes + m2.est_minutes + side_task.est_minutes
-        if 60.0 <= total_est <= 118.0:
+        if 70.0 <= total_est <= 118.0:
             best_pair = (m1, m2)
             break
         if best_pair is None:

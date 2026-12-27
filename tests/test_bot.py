@@ -869,6 +869,7 @@ async def test_event_store_full_lifecycle_points_cooldown_and_close(tmp_path) ->
     assert store.is_event_open(now=ends) is False
     announcement_text = format_event_announcement(started, ends)
     assert "00H00 23/12/2026" in announcement_text
+    assert "30–45 phút" in announcement_text
     assert "5 phút" in announcement_text
     assert "nhận ngay nhiệm vụ mới" in announcement_text
 
@@ -1158,7 +1159,8 @@ async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path)
         easy_seen.update(t_e)
 
         t_h, q_h = generate_mission_tasks("hard", remaining_nhiemvu=10, rng=rng)
-        assert len(t_h) == 2 and q_h <= 5
+        assert len(t_h) == 2 and q_h <= 6
+        assert all("Job Pizza" not in t and "Job Grab" not in t for t in t_h)
         hard_seen.update(t_h)
 
         t_s, q_s = generate_mission_tasks("super_hard", remaining_nhiemvu=10, rng=rng)

@@ -630,7 +630,7 @@ def format_event_announcement(started_at: datetime, ends_at: datetime) -> str:
         f"> **Thời gian:** `{start_str}` → `{end_str}`\n\n"
         "### 📌 Cấp độ nhiệm vụ & Điểm thi đua\n"
         "1. **Nhiệm vụ Dễ** — Nhẹ, hoàn thành nhanh *(3–5 phút)* · **`+0.5 điểm`**\n"
-        "2. **Nhiệm vụ Khó** — Vừa phải *(10–45 phút)* · **`+2 điểm`**\n"
+        "2. **Nhiệm vụ Khó** — Vừa phải *(30–45 phút)* · **`+2 điểm`**\n"
         "3. **Nhiệm vụ Siêu khó** — Độ khó cao *(1–2 tiếng)* · **`+6 điểm`**\n\n"
         "### ⚠️ Lưu ý quan trọng\n"
         "- Chỉ được nhận **1 nhiệm vụ duy nhất** mỗi lần. Nếu tự hủy, cần chờ **5 phút** mới có thể nhận nhiệm vụ mới.\n"
