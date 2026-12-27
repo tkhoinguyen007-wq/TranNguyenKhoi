@@ -1447,6 +1447,45 @@ async def test_xemnhiemvu_daily_list_inspect_and_next_day_auto_clear(tmp_path) -
     assert store.get_today_user_missions(404, now=day2) == []
     assert store.daily_history == []
 
+    # /trogiupsukien hides manager commands from regular members, shows them to managers
+    cfg = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.5-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        knowledge_file=tmp_path / "k_help.json",
+        event_file=tmp_path / "e_help.json",
+    )
+    bot = DiscordGeminiBot(config=cfg, ai_service=GeminiChatService(api_key=None))
+    bot._register_commands()
+    cmd = bot.tree.get_command("trogiupsukien")
+    assert cmd is not None
+
+    member_inter = MagicMock()
+    member_inter.user = SimpleNamespace(id=5001, name="normal_staff", roles=[])
+    member_inter.response = MagicMock()
+    member_inter.response.send_message = AsyncMock()
+    await cmd.callback(member_inter)
+    member_embed = member_inter.response.send_message.call_args.kwargs["embed"]
+    member_text = " ".join(f.name + " " + f.value for f in member_embed.fields)
+    assert "/nopanh" in member_text and "/xemnhiemvu" in member_text
+    assert "/sukien" not in member_text and "/trudiem" not in member_text and "10/ngày" not in member_text
+
+    mgr_inter = MagicMock()
+    mgr_inter.user = SimpleNamespace(
+        id=5002, name="mgr_user", roles=[SimpleNamespace(name="Manager Department")]
+    )
+    mgr_inter.response = MagicMock()
+    mgr_inter.response.send_message = AsyncMock()
+    await cmd.callback(mgr_inter)
+    mgr_embed = mgr_inter.response.send_message.call_args.kwargs["embed"]
+    mgr_text = " ".join(f.name + " " + f.value for f in mgr_embed.fields)
+    assert "/sukien bat" in mgr_text and "/trudiem" in mgr_text
+
 
 @pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:
