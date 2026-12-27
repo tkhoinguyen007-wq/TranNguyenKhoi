@@ -731,7 +731,55 @@ class ReviewMissionView(discord.ui.View):
         )
 
 
-class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận nhiệm vụ"):
+async def _roll_and_send_mission(
+    bot: "DiscordGeminiBot",
+    interaction: discord.Interaction,
+    tier: str,
+    character_name: str,
+) -> None:
+    """Roll a new mission with spin effect, remember the user's character name, and show the card."""
+    store = bot.event_store
+    user_id = interaction.user.id
+    canonical_name = store._canonicalize_with_roster(character_name)
+
+    bot._event_rolling_users.add(user_id)
+    try:
+        tier_short = TIER_INFO[tier]["short"]
+        await interaction.response.send_message(
+            "### 🎲 Đang quay ngẫu nhiên nhiệm vụ...\n"
+            f"> **Thành viên:** `{canonical_name}` · **Cấp độ:** **{tier_short}**\n"
+            "-# Vui lòng chờ trong giây lát...",
+            ephemeral=True,
+        )
+        await asyncio.sleep(2.5)
+
+        if store.get_working_mission(user_id) is not None or store.get_cooldown_remaining(user_id) > 0:
+            await interaction.edit_original_response(
+                content=(
+                    "### ⚠️ Không thể nhận nhiệm vụ\n"
+                    "> Bạn đang có nhiệm vụ chưa bấm DONE hoặc đang trong thời gian chờ **5 phút** sau khi hủy."
+                ),
+                view=None,
+            )
+            return
+
+        # Persist user -> character_name binding together with mission creation (single Gist save)
+        store.user_characters[str(user_id)] = canonical_name
+        mission = await store.create_mission(
+            user_id=user_id,
+            discord_name=str(interaction.user),
+            character_name=canonical_name,
+            tier=tier,
+        )
+        points = store.get_player_points(canonical_name)
+        card = format_mission_card(mission, points, confirmed=False)
+        view = MissionDecisionView(bot, mission.mission_id, confirmed=False)
+        await interaction.edit_original_response(content=card, view=view)
+    finally:
+        bot._event_rolling_users.discard(user_id)
+
+
+class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật (chỉ cần 1 lần đầu)"):
     """Modal asking the player for their in-game character name (with underscore)."""
 
     character_name = discord.ui.TextInput(
@@ -794,39 +842,7 @@ class CharacterNameModal(discord.ui.Modal, title="Nhập tên nhân vật nhận
             )
             return
 
-        self.bot._event_rolling_users.add(user_id)
-        try:
-            tier_short = TIER_INFO[self.tier]["short"]
-            await interaction.response.send_message(
-                "### 🎲 Đang quay ngẫu nhiên nhiệm vụ...\n"
-                f"> **Thành viên:** `{name}` · **Cấp độ:** **{tier_short}**\n"
-                "-# Vui lòng chờ trong giây lát...",
-                ephemeral=True,
-            )
-            await asyncio.sleep(2.5)
-
-            if store.get_working_mission(user_id) is not None or store.get_cooldown_remaining(user_id) > 0:
-                await interaction.edit_original_response(
-                    content=(
-                        "### ⚠️ Không thể nhận nhiệm vụ\n"
-                        "> Bạn đang có nhiệm vụ chưa bấm DONE hoặc đang trong thời gian chờ **5 phút** sau khi hủy."
-                    ),
-                    view=None,
-                )
-                return
-
-            mission = await store.create_mission(
-                user_id=user_id,
-                discord_name=str(interaction.user),
-                character_name=name,
-                tier=self.tier,
-            )
-            points = store.get_player_points(name)
-            card = format_mission_card(mission, points, confirmed=False)
-            view = MissionDecisionView(self.bot, mission.mission_id, confirmed=False)
-            await interaction.edit_original_response(content=card, view=view)
-        finally:
-            self.bot._event_rolling_users.discard(user_id)
+        await _roll_and_send_mission(self.bot, interaction, self.tier, name)
 
 
 class RejectReasonModal(discord.ui.Modal, title="Không duyệt / Yêu cầu bổ sung"):
@@ -993,6 +1009,16 @@ class EventPanelView(discord.ui.View):
                 f"> Bạn vừa hủy nhiệm vụ gần đây. Vui lòng đợi thêm **`{_format_cooldown(cd)}`** trước khi nhận nhiệm vụ mới.",
                 ephemeral=True,
             )
+            return
+
+        known_name = store.get_user_character_name(user_id)
+        if not known_name:
+            display = getattr(interaction.user, "display_name", "") or ""
+            uname = getattr(interaction.user, "name", "") or ""
+            known_name = store.match_roster_name(display, uname)
+
+        if known_name:
+            await _roll_and_send_mission(self.bot, interaction, tier, known_name)
             return
 
         await interaction.response.send_modal(CharacterNameModal(self.bot, tier))

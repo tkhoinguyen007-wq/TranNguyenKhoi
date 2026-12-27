@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -60,7 +61,88 @@ def format_points(value: float) -> str:
 
 def normalize_player_key(name: str) -> str:
     """Normalize character name for case-insensitive lookup."""
-    return name.strip().lower()
+    return normalize_character_name(name).lower()
+
+
+def normalize_character_name(raw: str) -> str:
+    """Clean markdown/whitespace and normalize spaces to underscores (e.g. 'Vo Quang Tien' -> 'Vo_Quang_Tien')."""
+    cleaned = re.sub(r"[*_`~|]+", " ", raw or "").strip()
+    cleaned = re.sub(r"^[\-\•\s]+", "", cleaned).strip()
+    cleaned = re.sub(r"\s+", "_", cleaned)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned
+
+
+_ROSTER_LINE_RE = re.compile(
+    r"^(?:[\-\•\*\s]*)(?:community\s+advisor|advisors?|senior|support|helper\s+is|helper|ctv)\s+(.+)$",
+    re.IGNORECASE,
+)
+_RENAME_OLD_RE = re.compile(
+    r"(?:t[eê]n\s*c[uũ]|ten\s*cu)\s*[:：\-]\s*(.+)",
+    re.IGNORECASE,
+)
+_RENAME_NEW_RE = re.compile(
+    r"(?:t[eê]n\s*mu[oố]n\s*[đd][oổ]i|t[eê]n\s*m[oớ]i|ten\s*muon\s*doi|ten\s*moi)\s*[:：\-]\s*(.+)",
+    re.IGNORECASE,
+)
+
+
+def parse_staff_roster_names(text: str) -> list[str]:
+    """Extract active STAFF character names from a #danh-sach-doi-ngu roster message."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw_line in (text or "").splitlines():
+        line = re.sub(r"[*_`~]+", "", raw_line).strip()
+        if not line:
+            continue
+        match = _ROSTER_LINE_RE.match(line)
+        if not match:
+            continue
+        candidate = match.group(1).strip()
+        if not candidate or candidate.lower() in ("none", "n/a", "-", "trống", "chưa có"):
+            continue
+        normalized = normalize_character_name(candidate)
+        key = normalized.lower()
+        if normalized and key not in seen:
+            seen.add(key)
+            names.append(normalized)
+    return names
+
+
+def parse_rename_application(text: str) -> tuple[str, str] | None:
+    """Parse `(old_name, new_name)` from a #rename application message."""
+    old_raw = ""
+    new_raw = ""
+    for raw_line in (text or "").splitlines():
+        line = re.sub(r"[*_`~]+", "", raw_line).strip()
+        if not line:
+            continue
+        if not old_raw:
+            m_old = _RENAME_OLD_RE.search(line)
+            if m_old:
+                old_raw = m_old.group(1).strip()
+                continue
+        if not new_raw:
+            m_new = _RENAME_NEW_RE.search(line)
+            if m_new:
+                new_raw = m_new.group(1).strip()
+                continue
+    old_norm = normalize_character_name(old_raw)
+    new_norm = normalize_character_name(new_raw)
+    if not old_norm or not new_norm:
+        return None
+    return old_norm, new_norm
+
+
+def is_rename_approval(text: str) -> bool:
+    """Return True if a manager reply in #rename approves the rename request."""
+    cleaned = re.sub(r"[#*_`~!?.]+", " ", (text or "")).strip().lower()
+    if not cleaned:
+        return False
+    reject_tokens = ("không duyệt", "khong duyet", "k duyệt", "k duyet", "ko duyệt", "ko duyet", "từ chối", "tu choi", "hủy", "huỷ", "huy")
+    if any(tok in cleaned for tok in reject_tokens):
+        return False
+    return "duyệt" in cleaned or "duyet" in cleaned
 
 
 def now_vn() -> datetime:
@@ -123,6 +205,8 @@ class EventStore:
         self.active_missions: dict[str, ActiveMission] = {}  # keyed by mission_id
         self.cooldowns: dict[str, float] = {}  # str(user_id) -> unix timestamp
         self.daily_nhiemvu: dict[str, dict[str, Any]] = {}  # str(user_id) -> {"date": YYYY-MM-DD, "used": int}
+        self.user_characters: dict[str, str] = {}  # str(user_id) -> canonical Character_Name
+        self.staff_roster: list[str] = []  # latest roster names from #danh-sach-doi-ngu
         self._save_lock = asyncio.Lock()
         self.load()
 
@@ -139,6 +223,8 @@ class EventStore:
             "active_missions": {k: asdict(v) for k, v in self.active_missions.items()},
             "cooldowns": self.cooldowns,
             "daily_nhiemvu": self.daily_nhiemvu,
+            "user_characters": self.user_characters,
+            "staff_roster": self.staff_roster,
         }
 
     def _deserialize(self, raw: dict[str, Any]) -> None:
@@ -186,6 +272,16 @@ class EventStore:
                     "date": str(v["date"]),
                     "used": max(0, int(v.get("used", 0))),
                 }
+        self.user_characters = {
+            str(k): normalize_character_name(str(v))
+            for k, v in (raw.get("user_characters") or {}).items()
+            if str(v).strip()
+        }
+        self.staff_roster = [
+            normalize_character_name(str(x))
+            for x in (raw.get("staff_roster") or [])
+            if str(x).strip()
+        ]
 
     def load(self) -> None:
         if not self.file_path.exists():
@@ -314,6 +410,121 @@ class EventStore:
         key = normalize_player_key(character_name)
         player = self.players.get(key)
         return player.points if player else 0.0
+
+    def _canonicalize_with_roster(self, name: str) -> str:
+        """If name matches an entry in staff_roster case-insensitively, use roster's exact casing."""
+        norm = normalize_character_name(name)
+        target_key = norm.lower()
+        for roster_name in self.staff_roster:
+            if roster_name.lower() == target_key:
+                return roster_name
+        return norm
+
+    def get_user_character_name(self, user_id: int) -> str | None:
+        stored = self.user_characters.get(str(user_id))
+        if not stored:
+            return None
+        return self._canonicalize_with_roster(stored)
+
+    async def set_user_character_name(
+        self,
+        user_id: int,
+        character_name: str,
+        *,
+        save: bool = True,
+    ) -> str:
+        canonical = self._canonicalize_with_roster(character_name)
+        self.user_characters[str(user_id)] = canonical
+        if save:
+            await self.save()
+        return canonical
+
+    def match_roster_name(self, display_name: str, username: str = "") -> str | None:
+        """Match a Discord member's server nickname or username against staff_roster."""
+        if not self.staff_roster:
+            return None
+
+        def _simplify(text: str) -> str:
+            return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+        haystacks = [_simplify(display_name), _simplify(username)]
+        haystacks_compact = [h.replace(" ", "") for h in haystacks]
+
+        # Sort longest roster names first so specific multi-word names win
+        for roster_name in sorted(self.staff_roster, key=len, reverse=True):
+            needle = _simplify(roster_name)
+            needle_compact = needle.replace(" ", "")
+            if len(needle_compact) < 4:
+                continue
+            for h, hc in zip(haystacks, haystacks_compact):
+                if (needle and needle in h) or (needle_compact and needle_compact in hc):
+                    return roster_name
+        return None
+
+    async def update_staff_roster(
+        self, names: list[str], *, save: bool = True
+    ) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for n in names:
+            norm = normalize_character_name(n)
+            if norm and norm.lower() not in seen:
+                seen.add(norm.lower())
+                cleaned.append(norm)
+        if not cleaned:
+            return self.staff_roster
+        changed = cleaned != self.staff_roster
+        self.staff_roster = cleaned
+        # Refresh canonical casing for stored user_characters
+        for uid, stored in list(self.user_characters.items()):
+            updated = self._canonicalize_with_roster(stored)
+            if updated != stored:
+                self.user_characters[uid] = updated
+                changed = True
+        if changed and save:
+            await self.save()
+        return self.staff_roster
+
+    async def apply_character_rename(
+        self,
+        user_id: int,
+        old_name: str,
+        new_name: str,
+        *,
+        save: bool = True,
+    ) -> str:
+        """Apply an approved rename from #rename: update user binding, active missions, and leaderboard."""
+        canonical_new = self._canonicalize_with_roster(new_name)
+        old_key = normalize_player_key(old_name)
+        new_key = normalize_player_key(canonical_new)
+
+        self.user_characters[str(user_id)] = canonical_new
+
+        # Migrate or merge existing leaderboard stats from old_name -> new_name
+        if old_key and old_key != new_key and old_key in self.players:
+            old_stats = self.players.pop(old_key)
+            if new_key in self.players:
+                dest = self.players[new_key]
+                dest.name = canonical_new
+                dest.points = round(dest.points + old_stats.points, 2)
+                dest.easy_count += old_stats.easy_count
+                dest.hard_count += old_stats.hard_count
+                dest.super_hard_count += old_stats.super_hard_count
+                dest.rewards.extend(old_stats.rewards)
+            else:
+                old_stats.name = canonical_new
+                self.players[new_key] = old_stats
+        elif new_key in self.players:
+            self.players[new_key].name = canonical_new
+
+        # Update character_name on any in-flight missions for this user
+        for m in self.active_missions.values():
+            if m.user_id == user_id:
+                m.character_name = canonical_new
+
+        if save:
+            await self.save()
+        return canonical_new
 
     def get_cooldown_remaining(self, user_id: int, now_ts: float | None = None) -> int:
         """Return remaining cooldown seconds for a Discord user (0 if ready)."""

@@ -1218,6 +1218,117 @@ async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_staff_roster_and_rename_auto_binding_and_one_click_roll(tmp_path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from src.event_views import EventPanelView
+    from src.events import (
+        EventStore,
+        VN_TZ,
+        is_rename_approval,
+        parse_rename_application,
+        parse_staff_roster_names,
+    )
+
+    roster_sample = """@everyone
+========= Danh Sách =========
+< Cộng Tác Viên >
+CTV HaTheDu
+None
+< Advisors STAFF >
+Senior Hatsune Miku
+Community Advisor Luon Dung
+< Support STAFF >
+Support Kiser Maxter
+Support Erliing Haaland
+Support Patrick Jane
+Support Vo Quang Tien
+< Helper STAFF >
+Helper Wiliam Tuong
+Helper Nguyen Akasi
+Helper Hien Phuong
+"""
+    parsed_roster = parse_staff_roster_names(roster_sample)
+    assert parsed_roster == [
+        "HaTheDu",
+        "Hatsune_Miku",
+        "Luon_Dung",
+        "Kiser_Maxter",
+        "Erliing_Haaland",
+        "Patrick_Jane",
+        "Vo_Quang_Tien",
+        "Wiliam_Tuong",
+        "Nguyen_Akasi",
+        "Hien_Phuong",
+    ]
+
+    assert parse_rename_application(
+        "***Đơn Xin Đổi Tên***\n- Tên Cũ : Vo Tien\n- Tên Muốn Đổi : Vo Quang Tien\n- Lý Do : sở thích"
+    ) == ("Vo_Tien", "Vo_Quang_Tien")
+    assert is_rename_approval("Duyệt !") is True
+    assert is_rename_approval("# Duyệt!!!") is True
+    assert is_rename_approval("duyệt") is True
+    assert is_rename_approval("# Không Duyệt!!! Name Non-Rp") is False
+
+    store = EventStore(file_path=tmp_path / "events_staff.json")
+    t_start = datetime(2026, 12, 27, 10, 0, tzinfo=VN_TZ)
+    await store.start_event(now=t_start)
+    await store.update_staff_roster(parsed_roster)
+
+    # Nickname auto-matching against #danh-sach-doi-ngu
+    assert store.match_roster_name("⑫ Community Advisor▮Luon Dung [Mixi]") == "Luon_Dung"
+    assert store.match_roster_name("Senior▮Hatsune Miku [G-AE]") == "Hatsune_Miku"
+    assert store.match_roster_name("Random Newbie") is None
+
+    # Leaderboard point migration when a rename is approved in #rename
+    m_old = await store.create_mission(
+        user_id=111, discord_name="tien", character_name="Vo_Tien", tier="hard", now=t_start
+    )
+    await store.accept_mission(m_old.mission_id, now=t_start)
+    await store.submit_proof(111, "https://cdn.example/old.png")
+    await store.mark_mission_done(m_old.mission_id, 111)
+    await store.approve_mission(m_old.mission_id, now=t_start)
+    assert store.get_player_points("Vo_Tien") == 2.0
+
+    canonical = await store.apply_character_rename(111, "Vo Tien", "Vo Quang Tien")
+    assert canonical == "Vo_Quang_Tien"
+    assert store.get_user_character_name(111) == "Vo_Quang_Tien"
+    assert store.get_player_points("Vo_Tien") == 0.0
+    assert store.get_player_points("Vo_Quang_Tien") == 2.0
+
+    # 1-click roll skips CharacterNameModal for matched roster member!
+    fake_bot = MagicMock()
+    fake_bot.event_store = store
+    fake_bot._event_rolling_users = set()
+    panel = EventPanelView(fake_bot)
+
+    inter = MagicMock()
+    inter.user = MagicMock(id=222, display_name="⑫ Community Advisor▮Luon Dung [Mixi]")
+    inter.user.name = "luon_dung"
+    inter.user.__str__ = lambda _s: "luon_dung"
+    inter.response = MagicMock()
+    inter.response.send_message = AsyncMock()
+    inter.response.send_modal = AsyncMock()
+    inter.edit_original_response = AsyncMock()
+
+    with patch("src.event_views.asyncio.sleep", new=AsyncMock()):
+        await panel._open_modal(inter, "easy")
+
+    assert inter.response.send_modal.await_count == 0
+    assert inter.response.send_message.await_count == 1
+    assert store.get_user_character_name(222) == "Luon_Dung"
+    assert store.get_working_mission(222).character_name == "Luon_Dung"
+
+    # Truly unknown user still gets the 1-time CharacterNameModal
+    unknown_inter = MagicMock()
+    unknown_inter.user = MagicMock(id=333, display_name="Guest_New")
+    unknown_inter.user.name = "guest_new"
+    unknown_inter.response = MagicMock()
+    unknown_inter.response.send_modal = AsyncMock()
+    await panel._open_modal(unknown_inter, "easy")
+    assert unknown_inter.response.send_modal.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_health_endpoints_return_ok() -> None:
     app = create_health_app(lambda: {"status": "ok", "bot_ready": True, "guild_count": 2})
     async with TestClient(TestServer(app)) as client:

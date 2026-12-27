@@ -39,6 +39,9 @@ from src.events import (
     format_event_announcement,
     format_log_card,
     format_points,
+    is_rename_approval,
+    parse_rename_application,
+    parse_staff_roster_names,
 )
 from src.knowledge import KnowledgeStore
 from src.utils import split_message
@@ -411,6 +414,7 @@ class DiscordGeminiBot(commands.Bot):
         )
         self._commands_registered = False
         self._channel_backfilled = False
+        self._staff_identities_synced = False
 
     def get_status(self) -> dict[str, Any]:
         """Return runtime status payload for the HTTP health-check endpoint."""
@@ -483,6 +487,81 @@ class DiscordGeminiBot(commands.Bot):
         if not self._channel_backfilled:
             self._channel_backfilled = True
             await self._backfill_knowledge_channel()
+
+        if not self._staff_identities_synced:
+            self._staff_identities_synced = True
+            await self._sync_staff_identities()
+
+    async def _sync_staff_identities(self, rename_limit: int = 80) -> tuple[int, int]:
+        """Sync active STAFF roster from #danh-sach-doi-ngu and approved renames from #rename."""
+        roster_count = 0
+        rename_count = 0
+        changed = False
+
+        # 1. Load latest roster message from #danh-sach-doi-ngu
+        if self.config.staff_roster_channel_id is not None:
+            roster_ch = await _fetch_text_channel(self, self.config.staff_roster_channel_id)
+            if roster_ch is not None and hasattr(roster_ch, "history"):
+                try:
+                    async for msg in roster_ch.history(limit=10):
+                        names = parse_staff_roster_names(extract_message_knowledge_text(msg))
+                        if names:
+                            prev_roster = list(self.event_store.staff_roster)
+                            await self.event_store.update_staff_roster(names, save=False)
+                            roster_count = len(self.event_store.staff_roster)
+                            if self.event_store.staff_roster != prev_roster:
+                                changed = True
+                            break
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.warning(
+                        "Could not read staff roster channel %s",
+                        self.config.staff_roster_channel_id,
+                    )
+
+        # 2. Replay recent approved rename applications in #rename oldest-first
+        if self.config.rename_channel_id is not None:
+            rename_ch = await _fetch_text_channel(self, self.config.rename_channel_id)
+            if rename_ch is not None and hasattr(rename_ch, "history"):
+                applications: dict[int, tuple[int, str, str]] = {}
+                try:
+                    async for msg in rename_ch.history(limit=rename_limit, oldest_first=True):
+                        if msg.author.bot:
+                            continue
+                        content = msg.content or ""
+                        parsed = parse_rename_application(content)
+                        if parsed is not None:
+                            applications[msg.id] = (msg.author.id, parsed[0], parsed[1])
+                            continue
+                        ref = getattr(msg, "reference", None)
+                        ref_id = getattr(ref, "message_id", None) if ref is not None else None
+                        if (
+                            ref_id in applications
+                            and self.is_event_manager(msg.author)
+                            and is_rename_approval(content)
+                        ):
+                            applicant_id, old_name, new_name = applications[ref_id]
+                            prev_char = self.event_store.user_characters.get(str(applicant_id))
+                            canonical = await self.event_store.apply_character_rename(
+                                applicant_id, old_name, new_name, save=False
+                            )
+                            rename_count += 1
+                            if prev_char != canonical:
+                                changed = True
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.warning(
+                        "Could not read rename channel %s",
+                        self.config.rename_channel_id,
+                    )
+
+        if changed:
+            await self.event_store.save()
+        if roster_count or rename_count:
+            logger.info(
+                "Synced STAFF identities: %d roster member(s), %d approved rename(s)",
+                roster_count,
+                rename_count,
+            )
+        return roster_count, rename_count
 
     def _is_bot_tagged(self, message: Any) -> bool:
         """Return True if this bot is directly tagged in the message (excluding @everyone)."""
@@ -853,6 +932,17 @@ class DiscordGeminiBot(commands.Bot):
         if message.author.bot:
             if (
                 not is_dm
+                and self.config.staff_roster_channel_id is not None
+                and message.channel.id == self.config.staff_roster_channel_id
+                and is_trusted_knowledge_bot(message.author, self.config)
+            ):
+                names = parse_staff_roster_names(extract_message_knowledge_text(message))
+                if names:
+                    await self.event_store.update_staff_roster(names)
+                    logger.info("Updated STAFF roster from trusted bot (%d members)", len(names))
+                return
+            if (
+                not is_dm
                 and self.config.knowledge_channel_id is not None
                 and message.channel.id == self.config.knowledge_channel_id
                 and self._is_bot_tagged(message)
@@ -867,6 +957,55 @@ class DiscordGeminiBot(commands.Bot):
                         entry.id,
                         message.author,
                         entry.key,
+                    )
+                    try:
+                        await message.add_reaction("✅")
+                    except (discord.Forbidden, discord.HTTPException):
+                        pass
+            return
+
+        # Live roster update by human manager in #danh-sach-doi-ngu
+        if (
+            not is_dm
+            and self.config.staff_roster_channel_id is not None
+            and message.channel.id == self.config.staff_roster_channel_id
+            and self.is_event_manager(message.author)
+        ):
+            names = parse_staff_roster_names(message.content or "")
+            if names:
+                await self.event_store.update_staff_roster(names)
+                logger.info("Updated STAFF roster from %s (%d members)", message.author, len(names))
+
+        # Live rename approval in #rename (reply "Duyệt" by a manager)
+        if (
+            not is_dm
+            and self.config.rename_channel_id is not None
+            and message.channel.id == self.config.rename_channel_id
+            and self.is_event_manager(message.author)
+            and message.reference
+            and message.reference.message_id
+            and is_rename_approval(message.content or "")
+        ):
+            ref_msg: discord.Message | None = None
+            if isinstance(message.reference.resolved, discord.Message):
+                ref_msg = message.reference.resolved
+            else:
+                try:
+                    ref_msg = await message.channel.fetch_message(message.reference.message_id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    ref_msg = None
+            if ref_msg is not None and not ref_msg.author.bot:
+                parsed_rename = parse_rename_application(ref_msg.content or "")
+                if parsed_rename is not None:
+                    old_name, new_name = parsed_rename
+                    canonical = await self.event_store.apply_character_rename(
+                        ref_msg.author.id, old_name, new_name
+                    )
+                    logger.info(
+                        "Applied approved rename for user %s: %s -> %s",
+                        ref_msg.author.id,
+                        old_name,
+                        canonical,
                     )
                     try:
                         await message.add_reaction("✅")

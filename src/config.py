@@ -32,6 +32,8 @@ class BotConfig:
     event_channel_id: int | None = 1583904243142754416
     event_result_channel_id: int | None = 1586639651832336516
     event_log_channel_id: int | None = 1583905468873703704
+    staff_roster_channel_id: int | None = 911559626942742528
+    rename_channel_id: int | None = 1094841576049619024
     manager_role_name: str = "Manager Department"
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
     trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766", "1572692030079893544")
@@ -122,6 +124,24 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("EVENT_LOG_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
+        raw_staff_roster_channel = os.getenv("STAFF_ROSTER_CHANNEL_ID", "911559626942742528").strip()
+        staff_roster_channel_id: int | None = None
+        if raw_staff_roster_channel and raw_staff_roster_channel.lower() not in ("none", "off", "0"):
+            try:
+                staff_roster_channel_id = int(raw_staff_roster_channel)
+            except ValueError as exc:
+                raise ValueError(
+                    "STAFF_ROSTER_CHANNEL_ID must be a numeric Discord channel ID."
+                ) from exc
+
+        raw_rename_channel = os.getenv("RENAME_CHANNEL_ID", "1094841576049619024").strip()
+        rename_channel_id: int | None = None
+        if raw_rename_channel and raw_rename_channel.lower() not in ("none", "off", "0"):
+            try:
+                rename_channel_id = int(raw_rename_channel)
+            except ValueError as exc:
+                raise ValueError("RENAME_CHANNEL_ID must be a numeric Discord channel ID.") from exc
+
         manager_role_name = (
             os.getenv("MANAGER_ROLE_NAME", "Manager Department").strip() or "Manager Department"
         )
@@ -159,6 +179,8 @@ class BotConfig:
             event_channel_id=event_channel_id,
             event_result_channel_id=event_result_channel_id,
             event_log_channel_id=event_log_channel_id,
+            staff_roster_channel_id=staff_roster_channel_id,
+            rename_channel_id=rename_channel_id,
             manager_role_name=manager_role_name,
             manager_usernames=manager_usernames,
             trusted_knowledge_bots=trusted_knowledge_bots,
