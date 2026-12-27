@@ -1567,85 +1567,80 @@ class DiscordGeminiBot(commands.Bot):
                 self._event_processing_missions.discard(mission.mission_id)
 
         @self.tree.command(
-            name="trudiem",
-            description="Trừ điểm thi đua sự kiện của một thành viên kèm lý do (chỉ Quản lí)",
+            name="setdiem",
+            description="Cộng hoặc trừ điểm thi đua sự kiện của một thành viên (ẩn thông báo, chỉ Quản lí)",
         )
         @app_commands.describe(
-            ten_nhan_vat="Tên nhân vật cần trừ điểm (ví dụ: Vo_Tien)",
-            so_diem="Số điểm thi đua muốn trừ (ví dụ: 0.5, 2, 6)",
-            ly_do="Lý do trừ điểm thi đua",
+            loai="Chọn tru (trừ điểm) hoặc cong (cộng điểm)",
+            ten="Tên nhân vật cần chỉnh điểm (ví dụ: Vo_Quang_Tien)",
+            so_diem="Số điểm muốn cộng hoặc trừ (ví dụ: 0.5, 2, 6)",
         )
-        async def trudiem_command(
+        @app_commands.choices(
+            loai=[
+                app_commands.Choice(name="tru (Trừ điểm)", value="tru"),
+                app_commands.Choice(name="cong (Cộng điểm)", value="cong"),
+            ]
+        )
+        async def setdiem_command(
             interaction: discord.Interaction,
-            ten_nhan_vat: str,
+            loai: app_commands.Choice[str],
+            ten: str,
             so_diem: app_commands.Range[float, 0.1, 1000.0],
-            ly_do: str,
         ) -> None:
             if not self.is_event_manager(interaction.user):
                 await interaction.response.send_message(
-                    "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có quyền sử dụng lệnh `/trudiem`.",
+                    "Chỉ Role **Manager Department** hoặc **Người quản lí** mới có quyền sử dụng lệnh `/setdiem`.",
                     ephemeral=True,
                 )
                 return
 
-            clean_reason = ly_do.strip()
-            if not clean_reason:
-                await interaction.response.send_message(
-                    "Vui lòng nhập lý do trừ điểm.", ephemeral=True
-                )
-                return
-
             await interaction.response.defer(ephemeral=True)
-            result = await self.event_store.deduct_player_points(ten_nhan_vat, float(so_diem))
+            is_add = loai.value == "cong"
+            delta = float(so_diem) if is_add else -float(so_diem)
+            result = await self.event_store.adjust_player_points(
+                ten, delta, create_if_missing=is_add
+            )
             if result is None:
                 await interaction.followup.send(
-                    f"Không tìm thấy thành viên **`{ten_nhan_vat.strip()}`** trong danh sách điểm thi đua.",
+                    f"Không tìm thấy thành viên **`{ten.strip()}`** trong danh sách điểm thi đua.",
                     ephemeral=True,
                 )
                 return
 
             player, old_pts, new_pts = result
-            deduct_str = format_points(float(so_diem))
-            notice = (
-                "### ⚠️ TRỪ ĐIỂM THI ĐUA SỰ KIỆN\n"
-                f"> **Thành viên:** `{player.name}`\n"
-                f"> **Số điểm trừ:** **`-{deduct_str} điểm`**\n"
-                f"> **Điểm thi đua:** `{format_points(old_pts)}` → **`{format_points(new_pts)} điểm`**\n"
-                f"> **Người xử lý:** `{interaction.user}`\n"
-                f"> **Lý do:** {clean_reason}"
-            )
-
-            result_ch_id = (
-                self.config.event_result_channel_id
-                if self.config.event_result_channel_id is not None
-                else self.config.event_channel_id
-            )
-            for channel_id in (self.config.event_log_channel_id, result_ch_id):
-                ch = await _fetch_text_channel(self, channel_id)
-                if ch is not None:
-                    try:
-                        await ch.send(notice)
-                    except (discord.Forbidden, discord.HTTPException):
-                        logger.warning("Could not send point deduction notice to channel %s", channel_id)
-
+            amount_str = format_points(float(so_diem))
+            action_str = f"cộng **`+{amount_str}`**" if is_add else f"trừ **`-{amount_str}`**"
             await interaction.followup.send(
-                f"✅ Đã trừ **`{deduct_str} điểm`** của **`{player.name}`** "
-                f"(`{format_points(old_pts)}` → **`{format_points(new_pts)} điểm`**).\n"
-                f"> **Lý do:** {clean_reason}",
+                f"✅ Đã {action_str} điểm cho **`{player.name}`** "
+                f"(`{format_points(old_pts)}` → **`{format_points(new_pts)} điểm`**).",
                 ephemeral=True,
             )
 
-        @trudiem_command.autocomplete("ten_nhan_vat")
-        async def trudiem_player_autocomplete(
+        @setdiem_command.autocomplete("ten")
+        async def setdiem_player_autocomplete(
             _interaction: discord.Interaction,
             current: str,
         ) -> list[app_commands.Choice[str]]:
             query = current.strip().lower()
             choices: list[app_commands.Choice[str]] = []
+            seen: set[str] = set()
             for player in self.event_store.get_leaderboard():
-                if not query or query in player.name.lower():
+                key = player.name.lower()
+                if key in seen:
+                    continue
+                if not query or query in key:
+                    seen.add(key)
                     label = f"{player.name} ({format_points(player.points)} điểm)"
                     choices.append(app_commands.Choice(name=label[:100], value=player.name))
+                if len(choices) >= 25:
+                    return choices
+            for roster_name in self.event_store.staff_roster:
+                key = roster_name.lower()
+                if key in seen:
+                    continue
+                if not query or query in key:
+                    seen.add(key)
+                    choices.append(app_commands.Choice(name=f"{roster_name} (0 điểm)"[:100], value=roster_name))
                 if len(choices) >= 25:
                     break
             return choices
@@ -1840,7 +1835,7 @@ class DiscordGeminiBot(commands.Bot):
                         "`/sukien bat` — Mở sự kiện 3 ngày.\n"
                         "`/sukien tat` — Đóng sự kiện *(nhắn `DONE` để xác nhận, giữ lại điểm)*.\n"
                         "`/sukien reset` — Xóa bảng xếp hạng để làm lại từ đầu *(nhắn `RESET` để xác nhận)*.\n"
-                        "`/trudiem` — Trừ điểm thi đua của 1 thành viên kèm lý do.\n"
+                        "`/setdiem` — Cộng hoặc trừ điểm thi đua của 1 thành viên *(ẩn thông báo)*.\n"
                         f"• Duyệt đơn tại {log_ch} bằng 3 nút **DUYỆT**, **KHÔNG DUYỆT / BỔ SUNG**, **HỦY NHIỆM VỤ**."
                     ),
                     inline=False,

@@ -967,6 +967,30 @@ class EventStore:
         await self.save()
         return removed
 
+    async def adjust_player_points(
+        self,
+        character_name: str,
+        delta: float,
+        *,
+        create_if_missing: bool = False,
+    ) -> tuple[PlayerStats, float, float] | None:
+        """Add or subtract event points for a player (clamped at 0.0)."""
+        canonical = self._canonicalize_with_roster(character_name)
+        if not canonical:
+            return None
+        key = normalize_player_key(canonical)
+        player = self.players.get(key)
+        if player is None:
+            if not create_if_missing:
+                return None
+            player = PlayerStats(name=canonical)
+            self.players[key] = player
+        old_points = player.points
+        new_points = max(0.0, round(old_points + delta, 2))
+        player.points = new_points
+        await self.save()
+        return player, old_points, new_points
+
     async def deduct_player_points(
         self,
         character_name: str,
@@ -975,15 +999,9 @@ class EventStore:
         """Deduct event points from an existing player (clamped at 0.0)."""
         if amount <= 0:
             raise ValueError("Deduction amount must be positive")
-        key = normalize_player_key(character_name)
-        player = self.players.get(key)
-        if player is None:
-            return None
-        old_points = player.points
-        new_points = max(0.0, round(old_points - amount, 2))
-        player.points = new_points
-        await self.save()
-        return player, old_points, new_points
+        return await self.adjust_player_points(
+            character_name, -amount, create_if_missing=False
+        )
 
     async def cancel_mission(
         self,

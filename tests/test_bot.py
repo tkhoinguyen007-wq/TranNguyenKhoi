@@ -586,7 +586,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "trudiem", "xemnhiemvu", "trogiupsukien", "xemtop", "phanthuong"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "setdiem", "xemnhiemvu", "trogiupsukien", "xemtop", "phanthuong"}.issubset(
         command_names
     )
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"
@@ -1158,18 +1158,20 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     log_text = format_log_card(cancelled_by_mgr, 0.0, "Hủy nhiệm vụ")
     assert "**Lý do hủy:** Ảnh chụp không hợp lệ" in log_text
 
-    # Point deduction (/trudiem) updates points, clamps at 0.0, and returns None for unknown player
-    assert await store.deduct_player_points("Khong_Ton_Tai", 1.0) is None
-    deducted = await store.deduct_player_points("Test_One", 0.5)
+    # Point adjustment (/setdiem cong / tru): add creates missing player, deduct clamps at 0.0
+    assert await store.adjust_player_points("Khong_Ton_Tai", -1.0, create_if_missing=False) is None
+    added = await store.adjust_player_points("New_Member", 2.5, create_if_missing=True)
+    assert added is not None and added[1] == 0.0 and added[2] == 2.5
+    deducted = await store.adjust_player_points("Test_One", -0.5, create_if_missing=False)
     assert deducted is not None
     p_after, old_p, new_p = deducted
     assert old_p == 0.5 and new_p == 0.0 and p_after.points == 0.0
-    deducted_clamp = await store.deduct_player_points("test_one", 10.0)
+    deducted_clamp = await store.adjust_player_points("test_one", -10.0, create_if_missing=False)
     assert deducted_clamp is not None and deducted_clamp[2] == 0.0
 
     # Reset leaderboard wipes players, missions, cooldowns, and daily /nhiemvu
     wiped_count = await store.reset_leaderboard()
-    assert wiped_count == 1
+    assert wiped_count == 2
     assert store.get_leaderboard() == []
     assert store.active_missions == {}
     assert store.cooldowns == {}
@@ -1473,7 +1475,7 @@ async def test_xemnhiemvu_daily_list_inspect_and_next_day_auto_clear(tmp_path) -
     member_embed = member_inter.response.send_message.call_args.kwargs["embed"]
     member_text = " ".join(f.name + " " + f.value for f in member_embed.fields)
     assert "/nopanh" in member_text and "/xemnhiemvu" in member_text
-    assert "/sukien" not in member_text and "/trudiem" not in member_text and "10/ngày" not in member_text
+    assert "/sukien" not in member_text and "/setdiem" not in member_text and "10/ngày" not in member_text
 
     mgr_inter = MagicMock()
     mgr_inter.user = SimpleNamespace(
@@ -1484,7 +1486,8 @@ async def test_xemnhiemvu_daily_list_inspect_and_next_day_auto_clear(tmp_path) -
     await cmd.callback(mgr_inter)
     mgr_embed = mgr_inter.response.send_message.call_args.kwargs["embed"]
     mgr_text = " ".join(f.name + " " + f.value for f in mgr_embed.fields)
-    assert "/sukien bat" in mgr_text and "/trudiem" in mgr_text
+    assert "/sukien bat" in mgr_text and "/setdiem" in mgr_text
+    assert bot.tree.get_command("trudiem") is None
 
 
 @pytest.mark.asyncio
