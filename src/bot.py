@@ -1671,8 +1671,10 @@ class DiscordGeminiBot(commands.Bot):
                 color=discord.Color.gold(),
                 timestamp=datetime.now(timezone.utc),
             )
-            embed.set_footer(text=f"Hiển thị Top {min(len(leaderboard), 25)} / {len(leaderboard)} thành viên")
-            await interaction.response.send_message(embed=embed)
+            embed.set_footer(
+                text=f"Hiển thị Top {min(len(leaderboard), 25)} / {len(leaderboard)} thành viên · Tự động xóa sau 20 giây"
+            )
+            await interaction.response.send_message(embed=embed, delete_after=20.0)
 
         @self.tree.command(
             name="phanthuong",
