@@ -586,7 +586,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "trudiem", "xemnhiemvu", "xemtop", "phanthuong"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "trudiem", "xemnhiemvu", "trogiupsukien", "xemtop", "phanthuong"}.issubset(
         command_names
     )
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"

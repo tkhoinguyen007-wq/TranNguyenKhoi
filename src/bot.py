@@ -1785,6 +1785,67 @@ class DiscordGeminiBot(commands.Bot):
             for extra in chunks[1:]:
                 await interaction.followup.send(extra)
 
+        @self.tree.command(
+            name="trogiupsukien",
+            description="Xem hướng dẫn đầy đủ tất cả lệnh slash và quy trình của hệ thống sự kiện",
+        )
+        async def trogiupsukien_command(interaction: discord.Interaction) -> None:
+            event_ch = (
+                f"<#{self.config.event_channel_id}>"
+                if self.config.event_channel_id
+                else "`#nhan-nv-su-kien`"
+            )
+            result_ch = (
+                f"<#{self.config.event_result_channel_id}>"
+                if self.config.event_result_channel_id
+                else "`#khu-vuc-su-kien`"
+            )
+            log_ch = (
+                f"<#{self.config.event_log_channel_id}>"
+                if self.config.event_log_channel_id
+                else "`#log-ai`"
+            )
+
+            embed = discord.Embed(
+                title="📖 HƯỚNG DẪN HỆ THỐNG SỰ KIỆN CÀY NHIỆM VỤ",
+                description=(
+                    f"Nhận nhiệm vụ tại {event_ch} · Nhận kết quả tại {result_ch}.\n"
+                    "**Cấp độ & điểm:** Dễ *(3–5p · `+0.5đ`)* · Khó *(30–45p · `+2đ`)* · Siêu khó *(1–2 tiếng · `+6đ`)*."
+                ),
+                color=discord.Color.blurple(),
+            )
+            embed.add_field(
+                name="🎯 Lệnh dành cho Thành viên (STAFF)",
+                value=(
+                    "`/nopanh <anh> [anh_2..anh_10]` — Nộp ảnh bằng chứng *(tối đa 10 ảnh/lần, dùng nhiều lần để cộng dồn; chỉ mình bạn thấy)*. Sau khi nộp đủ ảnh, bấm **`✅ XÁC NHẬN DONE`** để gửi duyệt và **nhận ngay nhiệm vụ mới không giới hạn**.\n"
+                    "`/xemnhiemvu` — Xem trạng thái các đơn trong ngày, điểm thi đua hiện có, hạn mức `/nhiemvu` hôm nay (`≤ 10/ngày`), kèm nút xem lại chi tiết nhiệm vụ & ảnh đã nộp *(tự xóa danh sách lúc `00:00` mỗi ngày)*.\n"
+                    "`/xemtop` — Xem bảng xếp hạng điểm thi đua & số nhiệm vụ Dễ / Khó / Siêu khó *(tự động xóa sau 20 giây)*.\n"
+                    "`/phanthuong` — Xem danh sách phần thưởng sự kiện *(nếu có)*.\n"
+                    "`/trogiupsukien` — Mở bảng hướng dẫn này."
+                ),
+                inline=False,
+            )
+            embed.add_field(
+                name="🛡️ Lệnh dành cho Quản lí (Manager Department / Người quản lí)",
+                value=(
+                    "`/sukien bat` — Mở sự kiện trong 3 ngày và gửi bảng nhận nhiệm vụ.\n"
+                    "`/sukien tat` — Đóng sự kiện *(xác nhận bằng cách nhắn `DONE` trong 60 giây; giữ nguyên điểm thi đua)*.\n"
+                    "`/sukien reset` — Xóa sạch toàn bộ bảng xếp hạng để làm lại từ đầu *(xác nhận bằng cách nhắn `RESET` trong 60 giây)*.\n"
+                    "`/trudiem <ten_nhan_vat> <so_diem> <ly_do>` — Trừ điểm thi đua của thành viên cụ thể kèm lý do *(tự gợi ý tên, ghi log & thông báo công khai)*.\n"
+                    f"**Duyệt đơn tại {log_ch}:** Dùng 3 nút **`✅ DUYỆT`**, **`📝 KHÔNG DUYỆT / BỔ SUNG`**, **`❌ HỦY NHIỆM VỤ`**."
+                ),
+                inline=False,
+            )
+            embed.add_field(
+                name="⚠️ Lưu ý nhanh",
+                value=(
+                    "• Tự bấm **`❌ HỦY NHIỆM VỤ`** sẽ hỏi xác nhận 2 bước và áp dụng **chờ 5 phút** trước khi nhận đơn mới *(quản lí hủy không bị phạt chờ 5 phút)*.\n"
+                    "• Tên nhân vật được tự động đồng bộ từ danh sách STAFF & đơn đổi tên đã duyệt trong kênh `#rename` (chỉ cần nhập 1 lần đầu nếu chưa khớp)."
+                ),
+                inline=False,
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+
         @self.tree.command(name="help", description="Xem danh sách lệnh và cách trò chuyện với bot")
         async def help_command(interaction: discord.Interaction) -> None:
             embed = discord.Embed(
