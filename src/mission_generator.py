@@ -95,7 +95,8 @@ def _gen_pizza(tier: str, rng: random.Random) -> GeneratedTask | None:
 def _gen_nhiemvu(
     tier: str, rng: random.Random, remaining_nhiemvu: int
 ) -> GeneratedTask | None:
-    # Fixed daily pool: 6 tasks of 2 pts (3-5m) + 4 tasks of 5 pts (~10m) = 10/day max
+    # Fixed daily pool: 6 tasks of 2 pts (3-5m) + 4 tasks of 5 pts (~10m) = 10/day max.
+    # Never generate a mission exceeding remaining_nhiemvu (hard cap <= 10/day total).
     fresh_day = remaining_nhiemvu == DAILY_NHIEMVU_LIMIT
 
     if tier == "easy":
@@ -113,8 +114,8 @@ def _gen_nhiemvu(
         return GeneratedTask(text=text, job_key="nhiemvu", est_minutes=4.0, nhiemvu_quota=1)
 
     if tier == "hard":
-        # 30-45 min window
-        if remaining_nhiemvu < 3:
+        # 30-45 min window; require >= 5 remaining so we never over-allocate or repeat excessively
+        if remaining_nhiemvu < 5:
             return None
         variants: list[GeneratedTask] = []
         if fresh_day:
@@ -141,21 +142,18 @@ def _gen_nhiemvu(
                     nhiemvu_quota=5,
                 )
             )
-        if remaining_nhiemvu >= 5:
-            k_any = rng.randint(5, min(6, remaining_nhiemvu))
-            variants.append(
-                GeneratedTask(
-                    text=f"Làm Job Nhiệm vụ hằng ngày: hoàn thành {k_any} nhiệm vụ bất kỳ trong bảng `/nhiemvu`.",
-                    job_key="nhiemvu",
-                    est_minutes=k_any * 6.5,
-                    nhiemvu_quota=k_any,
-                )
+        k_any = rng.randint(5, min(6, remaining_nhiemvu))
+        variants.append(
+            GeneratedTask(
+                text=f"Làm Job Nhiệm vụ hằng ngày: hoàn thành {k_any} nhiệm vụ bất kỳ trong bảng `/nhiemvu`.",
+                job_key="nhiemvu",
+                est_minutes=k_any * 6.5,
+                nhiemvu_quota=k_any,
             )
-        if not variants:
-            return None
+        )
         return rng.choice(variants)
 
-    # super_hard: needs at least 6 remaining today (6-8 tasks, ~40-52 min; only 1 screenshot of /nhiemvu)
+    # super_hard: require >= 6 remaining (at most 1 super_hard /nhiemvu per day, 6-8 tasks, never > remaining)
     if remaining_nhiemvu < 6:
         return None
     k = rng.randint(6, min(8, remaining_nhiemvu))

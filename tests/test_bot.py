@@ -1216,6 +1216,30 @@ async def test_dynamic_mission_generator_variety_and_daily_nhiemvu_cap(tmp_path)
     assert reloaded.get_daily_nhiemvu_used(777, now=day2) == 0
     assert reloaded.get_daily_nhiemvu_remaining(777, now=day2) == 10
 
+    # 5. Stress test: 25 consecutive stacked missions in 1 day must NEVER exceed 10 /nhiemvu total
+    stress_store = EventStore(file_path=tmp_path / "events_stress.json")
+    await stress_store.start_event(now=day1)
+    total_nv_assigned = 0
+    for idx in range(25):
+        tier = ("easy", "hard", "super_hard")[idx % 3]
+        mission = await stress_store.create_mission(
+            user_id=888,
+            discord_name="u888",
+            character_name="Stress_User",
+            tier=tier,
+            now=day1,
+        )
+        total_nv_assigned += mission.nhiemvu_quota
+        assert total_nv_assigned <= 10
+        await stress_store.accept_mission(mission.mission_id, now=day1)
+        await stress_store.submit_proof(888, f"https://cdn.example/s{idx}.png")
+        await stress_store.mark_mission_done(mission.mission_id, 888)
+        # Approve half immediately and leave half stacked in pending_review
+        if idx % 2 == 0:
+            await stress_store.approve_mission(mission.mission_id, now=day1)
+    assert total_nv_assigned <= 10
+    assert stress_store.get_daily_nhiemvu_remaining(888, now=day1) == 10 - total_nv_assigned
+
 
 @pytest.mark.asyncio
 async def test_staff_roster_and_rename_auto_binding_and_one_click_roll(tmp_path) -> None:

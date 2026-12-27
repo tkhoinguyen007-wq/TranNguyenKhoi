@@ -595,14 +595,29 @@ class EventStore:
         return max(0, DAILY_NHIEMVU_LIMIT - (approved_used + inflight_used))
 
     def _record_daily_nhiemvu(
-        self, user_id: int, count: int, now: datetime | None = None
+        self,
+        user_id: int,
+        count: int,
+        now: datetime | None = None,
+        *,
+        mission_created_at_iso: str | None = None,
     ) -> None:
         if count <= 0:
             return
-        today = self._today_vn_str(now)
+        ref_dt = now or now_vn()
+        if mission_created_at_iso:
+            try:
+                ref_dt = datetime.fromisoformat(mission_created_at_iso)
+            except ValueError:
+                pass
+        day_str = self._today_vn_str(ref_dt)
+        today_str = self._today_vn_str(now)
+        # Never charge yesterday's approved mission against today's fresh 10/10 daily quota
+        if day_str != today_str:
+            return
         prev = self.get_daily_nhiemvu_used(user_id, now=now)
         self.daily_nhiemvu[str(user_id)] = {
-            "date": today,
+            "date": today_str,
             "used": min(DAILY_NHIEMVU_LIMIT, prev + count),
         }
 
@@ -747,7 +762,12 @@ class EventStore:
         if mission.reward:
             player.rewards.append(mission.reward)
         if mission.nhiemvu_quota > 0:
-            self._record_daily_nhiemvu(mission.user_id, mission.nhiemvu_quota, now=now)
+            self._record_daily_nhiemvu(
+                mission.user_id,
+                mission.nhiemvu_quota,
+                now=now,
+                mission_created_at_iso=mission.created_at_iso,
+            )
 
         self.active_missions.pop(mission.mission_id, None)
         await self.save()
@@ -775,6 +795,13 @@ class EventStore:
         if removed is None:
             return None
         removed.reject_reason = reason.strip() or "Bị quản lí hủy nhiệm vụ"
+        if removed.nhiemvu_quota > 0:
+            # Player already submitted proof for this /nhiemvu mission today -> keep quota deducted
+            self._record_daily_nhiemvu(
+                removed.user_id,
+                removed.nhiemvu_quota,
+                mission_created_at_iso=removed.created_at_iso,
+            )
         await self.save()
         return removed
 
