@@ -1810,9 +1810,9 @@ class DiscordGeminiBot(commands.Bot):
             embed.add_field(
                 name="🎯 Các lệnh cơ bản",
                 value=(
-                    "`/nopanh` — Gửi ảnh bằng chứng hoàn thành nhiệm vụ *(gửi xong bấm **XÁC NHẬN DONE** để gửi duyệt và nhận ngay nhiệm vụ mới)*.\n"
-                    "`/xemnhiemvu` — Xem các nhiệm vụ bạn đã nhận trong ngày, số điểm hiện có và ảnh đã nộp *(tự xóa danh sách khi qua ngày mới)*.\n"
-                    "`/xemtop` — Xem bảng xếp hạng điểm thi đua *(tự ẩn sau 20 giây)*.\n"
+                    "`/nopanh` — Gửi ảnh bằng chứng hoàn thành nhiệm vụ.\n"
+                    "`/xemnhiemvu` — Xem các nhiệm vụ bạn đã nhận trong ngày, số điểm hiện có và ảnh đã nộp.\n"
+                    "`/xemtop` — Xem bảng xếp hạng điểm thi đua.\n"
                     "`/trogiupsukien` — Xem lại hướng dẫn này."
                 ),
                 inline=False,
