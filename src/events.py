@@ -184,6 +184,24 @@ class ActiveMission:
     nhiemvu_quota: int = 0
 
 
+@dataclass
+class MissionHistoryRecord:
+    """Same-day finished mission record for /xemnhiemvu (auto-pruned on next day UTC+7)."""
+
+    mission_id: str
+    user_id: int
+    character_name: str
+    tier: str
+    tasks: list[str]
+    points: float
+    status: str  # approved | cancelled | manager_cancelled
+    date_vn: str  # YYYY-MM-DD in VN_TZ
+    created_at_iso: str
+    finished_at_iso: str
+    proof_urls: list[str] = field(default_factory=list)
+    reason: str | None = None
+
+
 class EventStore:
     """Manages event lifecycle, active missions, cooldowns, points, and rewards."""
 
@@ -207,6 +225,7 @@ class EventStore:
         self.daily_nhiemvu: dict[str, dict[str, Any]] = {}  # str(user_id) -> {"date": YYYY-MM-DD, "used": int}
         self.user_characters: dict[str, str] = {}  # str(user_id) -> canonical Character_Name
         self.staff_roster: list[str] = []  # latest roster names from #danh-sach-doi-ngu
+        self.daily_history: list[MissionHistoryRecord] = []  # same-day completed/cancelled missions
         self._save_lock = asyncio.Lock()
         self.load()
 
@@ -225,6 +244,7 @@ class EventStore:
             "daily_nhiemvu": self.daily_nhiemvu,
             "user_characters": self.user_characters,
             "staff_roster": self.staff_roster,
+            "daily_history": [asdict(r) for r in self.daily_history],
         }
 
     def _deserialize(self, raw: dict[str, Any]) -> None:
@@ -282,6 +302,27 @@ class EventStore:
             for x in (raw.get("staff_roster") or [])
             if str(x).strip()
         ]
+        self.daily_history = []
+        for item in raw.get("daily_history") or []:
+            if not isinstance(item, dict) or not item.get("mission_id"):
+                continue
+            self.daily_history.append(
+                MissionHistoryRecord(
+                    mission_id=str(item["mission_id"]),
+                    user_id=int(item["user_id"]),
+                    character_name=str(item.get("character_name", "")),
+                    tier=str(item.get("tier", "easy")),
+                    tasks=list(item.get("tasks") or []),
+                    points=float(item.get("points", 0.0)),
+                    status=str(item.get("status", "approved")),
+                    date_vn=str(item.get("date_vn", "")),
+                    created_at_iso=str(item.get("created_at_iso", "")),
+                    finished_at_iso=str(item.get("finished_at_iso", "")),
+                    proof_urls=list(item.get("proof_urls") or []),
+                    reason=item.get("reason"),
+                )
+            )
+        self.prune_old_daily_history()
 
     def load(self) -> None:
         if not self.file_path.exists():
@@ -397,12 +438,13 @@ class EventStore:
         return cleared_rewards
 
     async def reset_leaderboard(self) -> int:
-        """Wipe all leaderboard points, active missions, cooldowns, and daily /nhiemvu counts."""
+        """Wipe all leaderboard points, active missions, cooldowns, daily /nhiemvu, and daily history."""
         cleared_players = len(self.players)
         self.players.clear()
         self.active_missions.clear()
         self.cooldowns.clear()
         self.daily_nhiemvu.clear()
+        self.daily_history.clear()
         await self.save()
         return cleared_players
 
@@ -570,6 +612,119 @@ class EventStore:
     @staticmethod
     def _today_vn_str(now: datetime | None = None) -> str:
         return (now or now_vn()).astimezone(VN_TZ).strftime("%Y-%m-%d")
+
+    def _iso_to_vn_date(self, iso_str: str, fallback: str) -> str:
+        if not iso_str:
+            return fallback
+        try:
+            return datetime.fromisoformat(iso_str).astimezone(VN_TZ).strftime("%Y-%m-%d")
+        except ValueError:
+            return fallback
+
+    def prune_old_daily_history(self, now: datetime | None = None) -> int:
+        """Remove daily_history entries from previous VN calendar days."""
+        today = self._today_vn_str(now)
+        before = len(self.daily_history)
+        self.daily_history = [r for r in self.daily_history if r.date_vn == today]
+        return before - len(self.daily_history)
+
+    def _append_daily_history(
+        self,
+        mission: ActiveMission,
+        final_status: str,
+        *,
+        now: datetime | None = None,
+        reason: str | None = None,
+    ) -> None:
+        current = now or now_vn()
+        today = self._today_vn_str(current)
+        self.prune_old_daily_history(now=current)
+        m_date = self._iso_to_vn_date(mission.created_at_iso, today)
+        if m_date != today:
+            return
+        self.daily_history = [r for r in self.daily_history if r.mission_id != mission.mission_id]
+        self.daily_history.append(
+            MissionHistoryRecord(
+                mission_id=mission.mission_id,
+                user_id=mission.user_id,
+                character_name=mission.character_name,
+                tier=mission.tier,
+                tasks=list(mission.tasks),
+                points=mission.points,
+                status=final_status,
+                date_vn=today,
+                created_at_iso=mission.created_at_iso,
+                finished_at_iso=current.isoformat(),
+                proof_urls=list(mission.proof_urls),
+                reason=reason if reason is not None else mission.reject_reason,
+            )
+        )
+
+    def get_today_user_missions(
+        self,
+        user_id: int,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return all of a user's missions created today (active + finished), newest first."""
+        today = self._today_vn_str(now)
+        self.prune_old_daily_history(now=now)
+        items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for m in self.active_missions.values():
+            if m.user_id != user_id:
+                continue
+            if self._iso_to_vn_date(m.created_at_iso, today) != today:
+                continue
+            seen_ids.add(m.mission_id)
+            items.append(
+                {
+                    "mission_id": m.mission_id,
+                    "user_id": m.user_id,
+                    "character_name": m.character_name,
+                    "tier": m.tier,
+                    "tasks": list(m.tasks),
+                    "points": m.points,
+                    "status": m.status,
+                    "created_at_iso": m.accepted_at_iso or m.created_at_iso,
+                    "proof_urls": list(m.proof_urls),
+                    "reason": m.reject_reason,
+                }
+            )
+
+        for r in self.daily_history:
+            if r.user_id != user_id or r.date_vn != today or r.mission_id in seen_ids:
+                continue
+            seen_ids.add(r.mission_id)
+            items.append(
+                {
+                    "mission_id": r.mission_id,
+                    "user_id": r.user_id,
+                    "character_name": r.character_name,
+                    "tier": r.tier,
+                    "tasks": list(r.tasks),
+                    "points": r.points,
+                    "status": r.status,
+                    "created_at_iso": r.created_at_iso,
+                    "proof_urls": list(r.proof_urls),
+                    "reason": r.reason,
+                }
+            )
+
+        items.sort(key=lambda x: x["created_at_iso"], reverse=True)
+        return items
+
+    def find_today_mission_for_view(
+        self,
+        user_id: int,
+        mission_id: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Look up one of today's missions belonging to user_id for /xemnhiemvu detail check."""
+        for item in self.get_today_user_missions(user_id, now=now):
+            if item["mission_id"] == mission_id:
+                return item
+        return None
 
     def get_daily_nhiemvu_used(self, user_id: int, now: datetime | None = None) -> int:
         """Return how many `/nhiemvu` tasks this user has already used today (UTC+7)."""
@@ -770,6 +925,7 @@ class EventStore:
             )
 
         self.active_missions.pop(mission.mission_id, None)
+        self._append_daily_history(mission, "approved", now=now)
         await self.save()
         return mission, player
 
@@ -786,6 +942,8 @@ class EventStore:
         self,
         mission_id: str,
         reason: str,
+        *,
+        now: datetime | None = None,
     ) -> ActiveMission | None:
         """Cancel a pending-review mission directly by a manager (no 10-min cooldown)."""
         mission = self.find_mission_by_id(mission_id)
@@ -800,8 +958,12 @@ class EventStore:
             self._record_daily_nhiemvu(
                 removed.user_id,
                 removed.nhiemvu_quota,
+                now=now,
                 mission_created_at_iso=removed.created_at_iso,
             )
+        self._append_daily_history(
+            removed, "manager_cancelled", now=now, reason=removed.reject_reason
+        )
         await self.save()
         return removed
 
@@ -829,6 +991,7 @@ class EventStore:
         now_ts: float | None = None,
         *,
         mission_id: str | None = None,
+        now: datetime | None = None,
     ) -> ActiveMission | None:
         target: ActiveMission | None = None
         if mission_id is not None:
@@ -845,6 +1008,7 @@ class EventStore:
             return None
         current_ts = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
         self.cooldowns[str(user_id)] = current_ts + CANCEL_COOLDOWN_SECONDS
+        self._append_daily_history(mission, "cancelled", now=now)
         await self.save()
         return mission
 

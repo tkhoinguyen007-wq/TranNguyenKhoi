@@ -11,9 +11,11 @@ import discord
 
 from src.events import (
     TIER_INFO,
+    VN_TZ,
     ActiveMission,
     format_log_card,
     format_mission_card,
+    format_points,
     format_public_result,
 )
 
@@ -44,6 +46,16 @@ async def _fetch_text_channel(bot: "DiscordGeminiBot", channel_id: int | None):
 
 
 MAX_EMBEDS_PER_MESSAGE = 10
+
+MISSION_STATUS_LABELS: dict[str, str] = {
+    "offered": "⏳ Chờ xác nhận nhận",
+    "accepted": "🛠️ Đang làm (chưa bấm DONE)",
+    "pending_review": "🕒 Đang chờ duyệt",
+    "rejected": "📝 Cần bổ sung ảnh",
+    "approved": "✅ Được Duyệt",
+    "cancelled": "❌ Đã tự hủy",
+    "manager_cancelled": "❌ Bị quản lí hủy",
+}
 
 
 def _build_proof_embed_pages(proof_urls: list[str]) -> list[list[discord.Embed]]:
@@ -651,9 +663,69 @@ async def _handle_manager_cancel_mission(
     await interaction.response.send_modal(ManagerCancelReasonModal(bot, mission_id))
 
 
+async def _handle_inspect_mission(
+    bot: "DiscordGeminiBot",
+    mission_id: str,
+    interaction: discord.Interaction,
+) -> None:
+    """Display full tasks and all uploaded proof images for one of today's missions."""
+    from datetime import datetime as _dt
+
+    item = bot.event_store.find_today_mission_for_view(interaction.user.id, mission_id)
+    if item is None:
+        await interaction.response.send_message(
+            "### ℹ️ Không tìm thấy đơn nhiệm vụ\n"
+            "> Đơn này không tồn tại, không thuộc về bạn hoặc đã qua ngày mới nên danh sách hôm qua đã được xóa tự động.",
+            ephemeral=True,
+        )
+        return
+
+    tier_info = TIER_INFO.get(item["tier"], {"label": "NHIỆM VỤ", "short": "NV"})
+    status_text = MISSION_STATUS_LABELS.get(item["status"], item["status"])
+    pts_str = format_points(float(item["points"]))
+    proof_urls: list[str] = list(item.get("proof_urls") or [])
+    task_lines = "\n".join(f"- {t}" for t in (item.get("tasks") or [])) or "- *(Không có mô tả)*"
+
+    try:
+        dt_str = _dt.fromisoformat(item["created_at_iso"]).astimezone(VN_TZ).strftime("%H:%M · %d/%m/%Y")
+    except (ValueError, KeyError):
+        dt_str = "Hôm nay"
+
+    lines = [
+        f"## 🔍 CHI TIẾT ĐƠN `{item['mission_id']}` — {tier_info['label']}",
+        f"> **Thành viên:** `{item['character_name']}`",
+        f"> **Trạng thái:** **{status_text}**",
+        f"> **Điểm thưởng:** **`+{pts_str} điểm`** · **Thời gian:** `{dt_str}`",
+        f"> **Ảnh bằng chứng đã nộp:** **{len(proof_urls)} ảnh**",
+    ]
+    if item.get("reason"):
+        lines.append(f"> **Lý do:** {item['reason']}")
+    lines.append("")
+    lines.append("### 📋 Nội dung nhiệm vụ")
+    lines.append(task_lines)
+    if not proof_urls:
+        lines.append("\n-# Bạn chưa nộp ảnh bằng chứng nào cho đơn này — dùng lệnh `/nopanh` để nộp ảnh.")
+
+    pages = _build_proof_embed_pages(proof_urls)
+    first_embeds = pages[0] if pages else []
+    await interaction.response.send_message(
+        content="\n".join(lines),
+        embeds=first_embeds,
+        ephemeral=True,
+    )
+    for page_idx, extra_embeds in enumerate(pages[1:], 2):
+        start_num = (page_idx - 1) * MAX_EMBEDS_PER_MESSAGE + 1
+        end_num = start_num + len(extra_embeds) - 1
+        await interaction.followup.send(
+            content=f"### 📎 Ảnh bằng chứng đơn `{item['mission_id']}` (`#{start_num}`–`#{end_num}` / `{len(proof_urls)}` ảnh)",
+            embeds=extra_embeds,
+            ephemeral=True,
+        )
+
+
 class DynamicEventButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"ev_(?P<action>approve|reject|mgrcancel|supp|rejcancel|rejcancelok|confirm|done|cancel|cancelok|cancelno):(?P<mission_id>[a-f0-9]+)",
+    template=r"ev_(?P<action>approve|reject|mgrcancel|supp|rejcancel|rejcancelok|confirm|done|cancel|cancelok|cancelno|inspect):(?P<mission_id>[a-f0-9]+)",
 ):
     """Single-dispatch persistent button item for all mission interactions."""
 
@@ -710,6 +782,59 @@ class DynamicEventButton(
             await _execute_cancel_mission(bot, self.mission_id, interaction)
         elif self.action == "cancelno":
             await _handle_abort_cancel(bot, self.mission_id, interaction)
+        elif self.action == "inspect":
+            await _handle_inspect_mission(bot, self.mission_id, interaction)
+
+
+class MissionInspectSelect(discord.ui.Select):
+    """Dropdown selector when a member has > 5 missions today in /xemnhiemvu."""
+
+    def __init__(self, bot: "DiscordGeminiBot", missions: list[dict]) -> None:
+        self.bot = bot
+        options: list[discord.SelectOption] = []
+        for idx, item in enumerate(missions[:25], 1):
+            tier_short = TIER_INFO.get(item["tier"], {}).get("short", "NV")
+            status_text = MISSION_STATUS_LABELS.get(item["status"], item["status"])
+            proof_cnt = len(item.get("proof_urls") or [])
+            options.append(
+                discord.SelectOption(
+                    label=f"#{idx} · {tier_short} ({item['mission_id']})"[:100],
+                    description=f"{status_text} · {proof_cnt} ảnh đã nộp"[:100],
+                    value=item["mission_id"],
+                )
+            )
+        super().__init__(
+            placeholder="Chọn đơn nhiệm vụ để xem chi tiết & ảnh đã nộp...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await _handle_inspect_mission(self.bot, self.values[0], interaction)
+
+
+class MissionInspectView(discord.ui.View):
+    """Interactive buttons (<=5) or dropdown (>5) under /xemnhiemvu to inspect each mission."""
+
+    def __init__(self, bot: "DiscordGeminiBot", missions: list[dict]) -> None:
+        super().__init__(timeout=300 if len(missions) > 5 else None)
+        self.bot = bot
+        if len(missions) <= 5:
+            for idx, item in enumerate(missions, 1):
+                tier_short = TIER_INFO.get(item["tier"], {}).get("short", "NV")
+                proof_cnt = len(item.get("proof_urls") or [])
+                self.add_item(
+                    DynamicEventButton(
+                        "inspect",
+                        item["mission_id"],
+                        label=f"#{idx} {tier_short} ({proof_cnt} ảnh)",
+                        emoji="🔍",
+                        style=discord.ButtonStyle.primary,
+                    )
+                )
+        else:
+            self.add_item(MissionInspectSelect(bot, missions))
 
 
 class ConfirmCancelMissionView(discord.ui.View):

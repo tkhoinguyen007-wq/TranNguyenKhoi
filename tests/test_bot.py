@@ -586,7 +586,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "trudiem", "xemtop", "phanthuong"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "trudiem", "xemnhiemvu", "xemtop", "phanthuong"}.issubset(
         command_names
     )
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"
@@ -1379,6 +1379,73 @@ Helper Hien Phuong
     unknown_inter.response.send_modal = AsyncMock()
     await panel._open_modal(unknown_inter, "easy")
     assert unknown_inter.response.send_modal.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_xemnhiemvu_daily_list_inspect_and_next_day_auto_clear(tmp_path) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+    from discord.ui.view import ViewStore
+    from src.event_views import MissionInspectView, _handle_inspect_mission
+    from src.events import EventStore, VN_TZ
+
+    day1 = datetime(2026, 12, 27, 15, 0, tzinfo=VN_TZ)
+    day2 = datetime(2026, 12, 28, 0, 1, tzinfo=VN_TZ)
+    store = EventStore(file_path=tmp_path / "events_daily_view.json")
+    await store.start_event(now=day1)
+
+    # Mission 1: accepted -> uploaded 2 proofs -> DONE -> approved (goes to daily_history)
+    m1 = await store.create_mission(
+        user_id=404, discord_name="u404", character_name="Hatsune_Miku", tier="hard", now=day1
+    )
+    await store.accept_mission(m1.mission_id, now=day1)
+    await store.submit_proofs(404, ["https://cdn.example/1.png", "https://cdn.example/2.png"])
+    await store.mark_mission_done(m1.mission_id, 404)
+    await store.approve_mission(m1.mission_id, now=day1)
+
+    # Mission 2: accepted -> uploaded 1 proof -> still in-flight (not DONE yet)
+    m2 = await store.create_mission(
+        user_id=404, discord_name="u404", character_name="Hatsune_Miku", tier="easy", now=day1
+    )
+    await store.accept_mission(m2.mission_id, now=day1)
+    await store.submit_proofs(404, ["https://cdn.example/3.png"])
+
+    today_list = store.get_today_user_missions(404, now=day1)
+    assert len(today_list) == 2
+    by_id = {item["mission_id"]: item for item in today_list}
+    assert by_id[m1.mission_id]["status"] == "approved"
+    assert len(by_id[m1.mission_id]["proof_urls"]) == 2
+    assert by_id[m2.mission_id]["status"] == "accepted"
+    assert len(by_id[m2.mission_id]["proof_urls"]) == 1
+
+    # MissionInspectView for <=5 missions uses dynamic inspect buttons (no duplicate ViewStore entries)
+    fake_bot = MagicMock()
+    fake_bot.event_store = store
+    view = MissionInspectView(fake_bot, today_list)
+    vs = ViewStore(MagicMock())
+    vs.add_view(view, message_id=99999)
+    assert vs._views == {}
+    assert len(view.children) == 2
+
+    # Inspecting m1 shows full tasks + 2 proof image embeds
+    inter = MagicMock()
+    inter.user = MagicMock(id=404)
+    inter.response = MagicMock()
+    inter.response.send_message = AsyncMock()
+    inter.followup = MagicMock()
+    inter.followup.send = AsyncMock()
+    # Patch VN_TZ today check to day1 via find_today_mission_for_view
+    store.find_today_mission_for_view = lambda uid, mid: EventStore.find_today_mission_for_view(
+        store, uid, mid, now=day1
+    )
+    await _handle_inspect_mission(fake_bot, m1.mission_id, inter)
+    assert inter.response.send_message.await_count == 1
+    sent_kwargs = inter.response.send_message.call_args.kwargs
+    assert m1.mission_id in sent_kwargs["content"]
+    assert len(sent_kwargs["embeds"]) == 2
+
+    # Next day (00:01 UTC+7): /xemnhiemvu list automatically clears to empty!
+    assert store.get_today_user_missions(404, now=day2) == []
+    assert store.daily_history == []
 
 
 @pytest.mark.asyncio

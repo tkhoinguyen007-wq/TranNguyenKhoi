@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import discord
@@ -26,9 +26,11 @@ from src.ai_service import (
 )
 from src.config import BotConfig
 from src.event_views import (
+    MISSION_STATUS_LABELS,
     DynamicEventButton,
     EventPanelView,
     MissionDecisionView,
+    MissionInspectView,
     ReviewMissionView,
     _fetch_text_channel,
     _sync_proof_log_messages,
@@ -1647,6 +1649,76 @@ class DiscordGeminiBot(commands.Bot):
                 if len(choices) >= 25:
                     break
             return choices
+
+        @self.tree.command(
+            name="xemnhiemvu",
+            description="Xem trạng thái các nhiệm vụ hôm nay, số điểm hiện có và ảnh đã nộp",
+        )
+        async def xemnhiemvu_command(interaction: discord.Interaction) -> None:
+            user_id = interaction.user.id
+            store = self.event_store
+            today_missions = store.get_today_user_missions(user_id)
+
+            char_name = store.get_user_character_name(user_id)
+            if not char_name:
+                char_name = store.match_roster_name(
+                    getattr(interaction.user, "display_name", "") or "",
+                    getattr(interaction.user, "name", "") or "",
+                )
+            if not char_name and today_missions:
+                char_name = today_missions[0]["character_name"]
+
+            points = store.get_player_points(char_name) if char_name else 0.0
+            nv_used = store.get_daily_nhiemvu_used(user_id)
+            nv_rem = store.get_daily_nhiemvu_remaining(user_id)
+            today_label = datetime.now(timezone(timedelta(hours=7))).strftime("%d/%m/%Y")
+
+            header_lines = [
+                f"## 📋 NHIỆM VỤ TRONG NGÀY (`{today_label}`)",
+                f"> **Thành viên:** `{char_name or interaction.user.display_name}` · **Điểm thi đua:** **`{format_points(points)} điểm`**",
+                f"> **Hạn mức `/nhiemvu` hôm nay:** `{10 - nv_rem}/10` *(đã duyệt: {nv_used} · còn lại: {nv_rem})*",
+            ]
+
+            if not today_missions:
+                header_lines.append("")
+                header_lines.append(
+                    "Hiện hôm nay bạn **chưa nhận nhiệm vụ nào** *(danh sách tự động làm mới vào `00:00` mỗi ngày)*."
+                )
+                await interaction.response.send_message("\n".join(header_lines), ephemeral=True)
+                return
+
+            working_cnt = sum(1 for m in today_missions if m["status"] in ("offered", "accepted", "rejected"))
+            pending_cnt = sum(1 for m in today_missions if m["status"] == "pending_review")
+            approved_cnt = sum(1 for m in today_missions if m["status"] == "approved")
+            header_lines.append(
+                f"> **Tổng hôm nay:** **{len(today_missions)} đơn** *(Đang làm/bổ sung: {working_cnt} · Chờ duyệt: {pending_cnt} · Đã duyệt: {approved_cnt})*"
+            )
+            header_lines.append("")
+            header_lines.append("### 📌 Danh sách đơn hôm nay")
+
+            for idx, item in enumerate(today_missions[:25], 1):
+                tier_short = {
+                    "easy": "Dễ",
+                    "hard": "Khó",
+                    "super_hard": "Siêu khó",
+                }.get(item["tier"], item["tier"])
+                status_text = MISSION_STATUS_LABELS.get(item["status"], item["status"])
+                proof_cnt = len(item.get("proof_urls") or [])
+                pts_str = format_points(float(item["points"]))
+                header_lines.append(
+                    f"`#{idx}` · **`{tier_short}`** (`+{pts_str}đ`) · Mã `{item['mission_id']}` — **{status_text}** · 📸 `{proof_cnt} ảnh`"
+                )
+
+            header_lines.append(
+                "\n-# Bấm nút bên dưới để xem chi tiết nội dung nhiệm vụ và ảnh bạn đã nộp · Danh sách tự động xóa khi sang ngày mới."
+            )
+
+            view = MissionInspectView(self, today_missions[:25])
+            await interaction.response.send_message(
+                "\n".join(header_lines),
+                view=view,
+                ephemeral=True,
+            )
 
         @self.tree.command(
             name="xemtop",
