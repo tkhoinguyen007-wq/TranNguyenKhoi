@@ -1018,7 +1018,9 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     assert review_labels == ["DUYỆT", "KHÔNG DUYỆT / BỔ SUNG", "HỦY NHIỆM VỤ"]
 
     confirmed_view = MissionDecisionView(fake_bot, m1.mission_id, confirmed=True)
-    assert [child.item.label for child in confirmed_view.children] == ["XÁC NHẬN DONE", "HỦY BỎ"]
+    assert [child.item.label for child in confirmed_view.children] == ["XÁC NHẬN DONE", "HỦY NHIỆM VỤ"]
+    nopanh_view = MissionDecisionView(fake_bot, m1.mission_id, confirmed=True, allow_cancel=False)
+    assert [child.item.label for child in nopanh_view.children] == ["XÁC NHẬN DONE"]
 
     for view_obj in (
         MissionDecisionView(fake_bot, m1.mission_id, confirmed=False),
@@ -1080,6 +1082,11 @@ async def test_event_views_single_dispatch_and_double_click_guards(tmp_path) -> 
     assert done_inter.response.defer.await_count == 1
     assert store.find_mission_by_id(m1.mission_id).status == "pending_review"
     assert store.get_working_mission(501) is None
+
+    # Stale cancel button must NEVER cancel a mission that is already DONE (pending_review)!
+    assert await store.cancel_mission(501, mission_id=m1.mission_id) is None
+    assert store.find_mission_by_id(m1.mission_id) is not None
+    assert store.get_cooldown_remaining(501) == 0
 
     mgr_inter = make_interaction(999)
     await _handle_approve_mission(fake_bot, m1.mission_id, mgr_inter)

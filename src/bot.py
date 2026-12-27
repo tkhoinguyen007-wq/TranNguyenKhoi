@@ -1549,7 +1549,9 @@ class DiscordGeminiBot(commands.Bot):
                 )
                 await _sync_proof_log_messages(self, updated, status_in_log, view=None)
 
-                done_view = MissionDecisionView(self, updated.mission_id, confirmed=True)
+                done_view = MissionDecisionView(
+                    self, updated.mission_id, confirmed=True, allow_cancel=False
+                )
                 await interaction.followup.send(
                     "### 📎 Đã thêm ảnh bằng chứng\n"
                     f"> **Thành viên:** `{updated.character_name}` · **Mã đơn:** `{updated.mission_id}`\n"

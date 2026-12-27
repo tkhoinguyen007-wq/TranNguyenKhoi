@@ -255,6 +255,12 @@ async def _handle_cancel_mission(
             "Nhiệm vụ này đã bị hủy hoặc không thuộc về bạn.", ephemeral=True
         )
         return
+    if mission.status == "pending_review":
+        await interaction.response.send_message(
+            "⚠️ Đơn nhiệm vụ này đã được xác nhận **DONE** và đang chờ quản lí duyệt — không thể hủy bằng nút này nữa!",
+            ephemeral=True,
+        )
+        return
     if mission_id in bot._event_processing_missions:
         await interaction.response.send_message(
             "Đơn nhiệm vụ này đang được xử lý, vui lòng chờ giây lát.", ephemeral=True
@@ -629,6 +635,7 @@ class MissionDecisionView(discord.ui.View):
         mission_id: str,
         *,
         confirmed: bool = False,
+        allow_cancel: bool = True,
     ) -> None:
         super().__init__(timeout=None)
         self.bot = bot
@@ -655,15 +662,16 @@ class MissionDecisionView(discord.ui.View):
                 )
             )
 
-        self.add_item(
-            DynamicEventButton(
-                "cancel",
-                mission_id,
-                label="HỦY BỎ",
-                emoji="❌",
-                style=discord.ButtonStyle.danger,
+        if allow_cancel:
+            self.add_item(
+                DynamicEventButton(
+                    "cancel",
+                    mission_id,
+                    label="HỦY NHIỆM VỤ",
+                    emoji="❌",
+                    style=discord.ButtonStyle.danger,
+                )
             )
-        )
 
 
 class RejectedActionView(discord.ui.View):

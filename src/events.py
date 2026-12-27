@@ -838,7 +838,7 @@ class EventStore:
         else:
             target = self.get_active_mission(user_id)
 
-        if target is None:
+        if target is None or target.status == "pending_review":
             return None
         mission = self.active_missions.pop(target.mission_id, None)
         if mission is None:
