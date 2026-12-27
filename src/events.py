@@ -711,7 +711,7 @@ class EventStore:
                 }
             )
 
-        items.sort(key=lambda x: x["created_at_iso"], reverse=True)
+        items.sort(key=lambda x: x["created_at_iso"])
         return items
 
     def find_today_mission_for_view(

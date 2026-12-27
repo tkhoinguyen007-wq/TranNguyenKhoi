@@ -1404,15 +1404,21 @@ async def test_xemnhiemvu_daily_list_inspect_and_next_day_auto_clear(tmp_path) -
     await store.mark_mission_done(m1.mission_id, 404)
     await store.approve_mission(m1.mission_id, now=day1)
 
-    # Mission 2: accepted -> uploaded 1 proof -> still in-flight (not DONE yet)
+    # Mission 2: accepted -> uploaded 1 proof -> still in-flight (not DONE yet), later time
     m2 = await store.create_mission(
-        user_id=404, discord_name="u404", character_name="Hatsune_Miku", tier="easy", now=day1
+        user_id=404,
+        discord_name="u404",
+        character_name="Hatsune_Miku",
+        tier="easy",
+        now=day1 + timedelta(minutes=30),
     )
-    await store.accept_mission(m2.mission_id, now=day1)
+    await store.accept_mission(m2.mission_id, now=day1 + timedelta(minutes=30))
     await store.submit_proofs(404, ["https://cdn.example/3.png"])
 
     today_list = store.get_today_user_missions(404, now=day1)
     assert len(today_list) == 2
+    # Ordered chronologically #1 (m1 at 15:00), #2 (m2 at 15:30)
+    assert [item["mission_id"] for item in today_list] == [m1.mission_id, m2.mission_id]
     by_id = {item["mission_id"]: item for item in today_list}
     assert by_id[m1.mission_id]["status"] == "approved"
     assert len(by_id[m1.mission_id]["proof_urls"]) == 2

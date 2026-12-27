@@ -1664,14 +1664,12 @@ class DiscordGeminiBot(commands.Bot):
                 char_name = today_missions[0]["character_name"]
 
             points = store.get_player_points(char_name) if char_name else 0.0
-            nv_used = store.get_daily_nhiemvu_used(user_id)
-            nv_rem = store.get_daily_nhiemvu_remaining(user_id)
-            today_label = datetime.now(timezone(timedelta(hours=7))).strftime("%d/%m/%Y")
+            vn_tz = timezone(timedelta(hours=7))
+            today_label = datetime.now(vn_tz).strftime("%d/%m/%Y")
 
             header_lines = [
                 f"## 📋 NHIỆM VỤ TRONG NGÀY (`{today_label}`)",
                 f"> **Thành viên:** `{char_name or interaction.user.display_name}` · **Điểm thi đua:** **`{format_points(points)} điểm`**",
-                f"> **Hạn mức `/nhiemvu` hôm nay:** `{10 - nv_rem}/10` *(đã duyệt: {nv_used} · còn lại: {nv_rem})*",
             ]
 
             if not today_missions:
@@ -1682,30 +1680,30 @@ class DiscordGeminiBot(commands.Bot):
                 await interaction.response.send_message("\n".join(header_lines), ephemeral=True)
                 return
 
-            working_cnt = sum(1 for m in today_missions if m["status"] in ("offered", "accepted", "rejected"))
-            pending_cnt = sum(1 for m in today_missions if m["status"] == "pending_review")
-            approved_cnt = sum(1 for m in today_missions if m["status"] == "approved")
-            header_lines.append(
-                f"> **Tổng hôm nay:** **{len(today_missions)} đơn** *(Đang làm/bổ sung: {working_cnt} · Chờ duyệt: {pending_cnt} · Đã duyệt: {approved_cnt})*"
-            )
             header_lines.append("")
             header_lines.append("### 📌 Danh sách đơn hôm nay")
 
             for idx, item in enumerate(today_missions[:25], 1):
-                tier_short = {
-                    "easy": "Dễ",
-                    "hard": "Khó",
-                    "super_hard": "Siêu khó",
+                tier_label = {
+                    "easy": "Nhiệm vụ Dễ",
+                    "hard": "Nhiệm vụ Khó",
+                    "super_hard": "Nhiệm vụ Siêu khó",
                 }.get(item["tier"], item["tier"])
                 status_text = MISSION_STATUS_LABELS.get(item["status"], item["status"])
-                proof_cnt = len(item.get("proof_urls") or [])
-                pts_str = format_points(float(item["points"]))
+                try:
+                    recv_time = (
+                        datetime.fromisoformat(item["created_at_iso"])
+                        .astimezone(vn_tz)
+                        .strftime("%H:%M")
+                    )
+                except (ValueError, KeyError):
+                    recv_time = "--:--"
                 header_lines.append(
-                    f"`#{idx}` · **`{tier_short}`** (`+{pts_str}đ`) · Mã `{item['mission_id']}` — **{status_text}** · 📸 `{proof_cnt} ảnh`"
+                    f"`#{idx}` · `{recv_time}` · **{tier_label}** — **{status_text}**"
                 )
 
             header_lines.append(
-                "\n-# Bấm nút bên dưới để xem chi tiết nội dung nhiệm vụ và ảnh bạn đã nộp · Danh sách tự động xóa khi sang ngày mới."
+                "\n-# Bấm nút bên dưới để xem chi tiết nhiệm vụ & ảnh đã nộp · Tự xóa khi qua ngày mới."
             )
 
             view = MissionInspectView(self, today_missions[:25])
