@@ -340,7 +340,7 @@ def build_api_status_embed(
         state = "green"
 
     embed = discord.Embed(
-        title="📊 Tình trạng hoạt động AI",
+        title="TÌNH TRẠNG HOẠT ĐỘNG AI",
         color=color,
         timestamp=now.astimezone(timezone.utc),
     )
@@ -381,7 +381,7 @@ def build_api_status_embed(
             status_desc = "Hoạt động ổn định, sẵn sàng phản hồi."
 
     embed.add_field(
-        name="🤖 Model",
+        name="MODEL",
         value=f"{model_line}\n{status_desc}",
         inline=False,
     )
@@ -398,7 +398,7 @@ def build_api_status_embed(
         f"Phút vừa qua: **{snapshot.rpm:,} / {safe_rpm:,}** lượt · **{snapshot.tpm:,} / {safe_tpm:,}** token"
     )
     embed.add_field(
-        name="📈 Hạn mức đã sử dụng hôm nay",
+        name="HẠN MỨC ĐÃ SỬ DỤNG HÔM NAY",
         value=usage_value,
         inline=False,
     )
@@ -444,7 +444,7 @@ def build_api_status_embed(
             )
 
     embed.add_field(
-        name="⏳ Dự báo thời gian còn lại",
+        name="DỰ BÁO THỜI GIAN CÒN LẠI",
         value=forecast_value,
         inline=False,
     )
