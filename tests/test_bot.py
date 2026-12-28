@@ -251,8 +251,9 @@ async def test_bot_collect_message_images_reads_message_and_reply() -> None:
 
     collected, text_blocks = await bot._collect_message_attachments(msg)
     assert len(collected) == 2
-    assert len(text_blocks) == 1
-    assert "ignore" in text_blocks[0]
+    assert len(text_blocks) == 2
+    assert "too_big.png" in text_blocks[0] and "vượt quá giới hạn" in text_blocks[0]
+    assert "ignore" in text_blocks[1]
     assert collected[0].mime_type == "image/png"
     assert base64.b64decode(collected[0].data_base64) == b"own-img"
     assert collected[1].mime_type == "image/jpeg"

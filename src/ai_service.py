@@ -19,6 +19,8 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
 DEFAULT_PRIMARY_TIMEOUT_SECONDS = 15.0
 DEFAULT_IMAGE_PROMPT = "Hãy xem và mô tả chi tiết hình ảnh này."
 DEFAULT_DOCUMENT_PROMPT = "Hãy đọc và tóm tắt nội dung tài liệu này."
+DEFAULT_AUDIO_PROMPT = "Hãy nghe và tóm tắt nội dung đoạn âm thanh này (ghi lại lời nói nếu có)."
+DEFAULT_VIDEO_PROMPT = "Hãy xem và mô tả, tóm tắt nội dung video này."
 _URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 
 URL_KNOWLEDGE_SYSTEM_INSTRUCTION = (
@@ -70,7 +72,35 @@ class DocumentInput:
         return cls(data_base64=encoded, mime_type=mime_type, block_type="document")
 
 
-MediaInput = ImageInput | DocumentInput
+@dataclass(frozen=True)
+class AudioInput:
+    """Base64-encoded audio payload (mp3, wav, ogg, ...) for Gemini interactions."""
+
+    data_base64: str
+    mime_type: str
+    block_type: str = "audio"
+
+    @classmethod
+    def from_bytes(cls, raw_bytes: bytes, mime_type: str) -> "AudioInput":
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return cls(data_base64=encoded, mime_type=mime_type, block_type="audio")
+
+
+@dataclass(frozen=True)
+class VideoInput:
+    """Base64-encoded video payload (mp4, webm, mov, ...) for Gemini interactions."""
+
+    data_base64: str
+    mime_type: str
+    block_type: str = "video"
+
+    @classmethod
+    def from_bytes(cls, raw_bytes: bytes, mime_type: str) -> "VideoInput":
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return cls(data_base64=encoded, mime_type=mime_type, block_type="video")
+
+
+MediaInput = ImageInput | DocumentInput | AudioInput | VideoInput
 
 
 class GeminiNotConfiguredError(RuntimeError):
@@ -188,8 +218,15 @@ class GeminiChatService:
         if not images:
             return cleaned_prompt
 
-        has_document = any(item.block_type == "document" for item in images)
-        default_prompt = DEFAULT_DOCUMENT_PROMPT if has_document else DEFAULT_IMAGE_PROMPT
+        block_types = {item.block_type for item in images}
+        if "document" in block_types:
+            default_prompt = DEFAULT_DOCUMENT_PROMPT
+        elif "video" in block_types:
+            default_prompt = DEFAULT_VIDEO_PROMPT
+        elif "audio" in block_types:
+            default_prompt = DEFAULT_AUDIO_PROMPT
+        else:
+            default_prompt = DEFAULT_IMAGE_PROMPT
         prompt_text = cleaned_prompt or default_prompt
         blocks: list[dict[str, str]] = [{"type": "text", "text": prompt_text}]
         for item in images:

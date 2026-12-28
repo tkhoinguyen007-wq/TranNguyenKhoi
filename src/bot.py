@@ -16,15 +16,23 @@ from discord import app_commands
 from discord.ext import commands
 
 from src.ai_service import (
+    AudioInput,
     DocumentInput,
     GeminiChatService,
     GeminiNotConfiguredError,
     ImageInput,
     MediaInput,
+    VideoInput,
     contains_url,
     extract_urls,
 )
 from src.config import BotConfig
+from src.file_extract import (
+    UnsupportedDocumentError,
+    extract_document_text,
+    is_legacy_office_document,
+    is_office_document,
+)
 from src.event_views import (
     MISSION_STATUS_LABELS,
     DynamicEventButton,
@@ -54,27 +62,114 @@ logger = logging.getLogger(__name__)
 STREAM_EDIT_INTERVAL_SECONDS = 1.5
 STREAM_TYPING_INDICATOR = " ..."
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB per image/PDF
-MAX_TEXT_FILE_BYTES = 512 * 1024  # 512 KB per text/code file
-MAX_TEXT_FILE_CHARS = 40_000
-MAX_IMAGES_PER_MESSAGE = 4
+MAX_OFFICE_FILE_BYTES = 15 * 1024 * 1024  # 15 MB per Word/Excel/PowerPoint file
+MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB per audio file
+MAX_VIDEO_BYTES = 20 * 1024 * 1024  # 20 MB per video file
+MAX_TEXT_FILE_BYTES = 1024 * 1024  # 1 MB per text/code file
+MAX_TEXT_FILE_CHARS = 60_000
+MAX_IMAGES_PER_MESSAGE = 6
 
 TEXT_FILE_EXTENSIONS = (
     ".txt",
     ".md",
+    ".markdown",
     ".csv",
+    ".tsv",
     ".json",
+    ".jsonl",
     ".py",
     ".js",
     ".ts",
+    ".jsx",
+    ".tsx",
+    ".java",
+    ".kt",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".cs",
+    ".go",
+    ".rs",
+    ".php",
+    ".rb",
+    ".lua",
+    ".pwn",
+    ".inc",
+    ".sh",
+    ".bat",
+    ".ps1",
     ".html",
+    ".htm",
     ".css",
+    ".scss",
     ".yaml",
     ".yml",
+    ".toml",
     ".log",
     ".xml",
     ".sql",
     ".ini",
+    ".cfg",
+    ".conf",
+    ".env.example",
+    ".srt",
+    ".vtt",
+    ".tex",
 )
+
+AUDIO_EXTENSION_TO_MIME = {
+    ".mp3": "audio/mp3",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/aac",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".aiff": "audio/aiff",
+}
+
+VIDEO_EXTENSION_TO_MIME = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mpeg": "video/mpeg",
+    ".mpg": "video/mpeg",
+    ".3gp": "video/3gpp",
+    ".flv": "video/x-flv",
+    ".wmv": "video/x-ms-wmv",
+}
+
+
+def resolve_audio_mime_type(content_type: str | None, filename: str | None) -> str | None:
+    """Return a Gemini-friendly audio MIME type, or None if not audio."""
+    if filename:
+        lower_name = filename.lower()
+        for ext, mime in AUDIO_EXTENSION_TO_MIME.items():
+            if lower_name.endswith(ext):
+                return mime
+    if content_type:
+        base_type = content_type.split(";", 1)[0].strip().lower()
+        if base_type.startswith("audio/"):
+            return {"audio/mpeg": "audio/mp3", "audio/x-wav": "audio/wav"}.get(base_type, base_type)
+    return None
+
+
+def resolve_video_mime_type(content_type: str | None, filename: str | None) -> str | None:
+    """Return a Gemini-friendly video MIME type, or None if not video."""
+    if filename:
+        lower_name = filename.lower()
+        for ext, mime in VIDEO_EXTENSION_TO_MIME.items():
+            if lower_name.endswith(ext):
+                return mime
+    if content_type:
+        base_type = content_type.split(";", 1)[0].strip().lower()
+        if base_type.startswith("video/"):
+            return base_type
+    return None
 
 SUPPORTED_IMAGE_MIME_TYPES = {
     "image/png",
@@ -685,6 +780,8 @@ class DiscordGeminiBot(commands.Bot):
         """Run add/list/remove knowledge actions shared by slash commands and DM updates."""
         if action == "add":
             cleaned_arg = arg.strip()
+            if text_blocks:
+                text_blocks = [t for t in text_blocks if not t.startswith("[Hệ thống:")]
             has_media = bool(media)
             has_text_files = bool(text_blocks)
             if not cleaned_arg and not has_media and not has_text_files:
@@ -777,49 +874,108 @@ class DiscordGeminiBot(commands.Bot):
         *,
         limit: int = MAX_IMAGES_PER_MESSAGE,
     ) -> tuple[list[MediaInput], list[str]]:
-        """Download supported image, PDF, and text/code attachments."""
+        """Download supported image, PDF, Office, audio, video, and text/code attachments."""
         media: list[MediaInput] = []
         text_blocks: list[str] = []
+
+        def _skip_note(filename: str, reason: str) -> None:
+            text_blocks.append(
+                f"[Hệ thống: không đọc được file `{filename}` — {reason}. "
+                "Hãy báo lại cho người dùng biết.]"
+            )
 
         for attachment in attachments:
             if len(media) + len(text_blocks) >= limit:
                 break
 
-            mime_type = resolve_image_mime_type(attachment.content_type, attachment.filename)
-            is_pdf = is_pdf_attachment(attachment.content_type, attachment.filename)
-            is_text = is_text_attachment(attachment.content_type, attachment.filename)
+            filename = attachment.filename or "file"
+            content_type = attachment.content_type
+            mime_type = resolve_image_mime_type(content_type, filename)
+            is_pdf = is_pdf_attachment(content_type, filename)
+            is_office = is_office_document(filename)
+            audio_mime = None if (mime_type or is_pdf or is_office) else resolve_audio_mime_type(content_type, filename)
+            video_mime = (
+                None
+                if (mime_type or is_pdf or is_office or audio_mime)
+                else resolve_video_mime_type(content_type, filename)
+            )
+            is_text = (
+                not (mime_type or is_pdf or is_office or audio_mime or video_mime)
+                and is_text_attachment(content_type, filename)
+            )
 
-            if not mime_type and not is_pdf and not is_text:
+            if is_legacy_office_document(filename):
+                _skip_note(
+                    filename,
+                    "định dạng Office cũ (.doc/.xls/.ppt) chưa hỗ trợ, vui lòng lưu lại thành .docx/.xlsx/.pptx hoặc PDF",
+                )
                 continue
 
-            max_size = MAX_TEXT_FILE_BYTES if is_text and not is_pdf and not mime_type else MAX_IMAGE_BYTES
+            if not (mime_type or is_pdf or is_office or audio_mime or video_mime or is_text):
+                _skip_note(filename, "định dạng file chưa được hỗ trợ")
+                continue
+
+            if is_text:
+                max_size = MAX_TEXT_FILE_BYTES
+            elif is_office:
+                max_size = MAX_OFFICE_FILE_BYTES
+            elif audio_mime:
+                max_size = MAX_AUDIO_BYTES
+            elif video_mime:
+                max_size = MAX_VIDEO_BYTES
+            else:
+                max_size = MAX_IMAGE_BYTES
+
             if attachment.size > max_size:
                 logger.info(
                     "Skipping oversized attachment %s (%d bytes)",
-                    attachment.filename,
+                    filename,
                     attachment.size,
                 )
+                _skip_note(filename, f"file vượt quá giới hạn {max_size // (1024 * 1024) or 1} MB")
                 continue
 
             try:
                 raw_bytes = await attachment.read()
             except Exception:
-                logger.warning("Failed to download attachment %s", attachment.filename, exc_info=True)
+                logger.warning("Failed to download attachment %s", filename, exc_info=True)
+                _skip_note(filename, "tải file từ Discord thất bại")
                 continue
 
             if len(raw_bytes) > max_size:
+                _skip_note(filename, f"file vượt quá giới hạn {max_size // (1024 * 1024) or 1} MB")
                 continue
 
             if mime_type:
                 media.append(ImageInput.from_bytes(raw_bytes, mime_type))
             elif is_pdf:
                 media.append(DocumentInput.from_bytes(raw_bytes, "application/pdf"))
+            elif audio_mime:
+                media.append(AudioInput.from_bytes(raw_bytes, audio_mime))
+            elif video_mime:
+                media.append(VideoInput.from_bytes(raw_bytes, video_mime))
             else:
-                decoded = raw_bytes.decode("utf-8", errors="replace").strip()
+                if is_office:
+                    try:
+                        decoded = (
+                            await asyncio.to_thread(extract_document_text, raw_bytes, filename)
+                        ).strip()
+                    except UnsupportedDocumentError as exc:
+                        _skip_note(filename, str(exc))
+                        continue
+                    except Exception:
+                        logger.warning("Failed to parse document %s", filename, exc_info=True)
+                        _skip_note(filename, "không phân tích được nội dung file")
+                        continue
+                    if not decoded:
+                        _skip_note(filename, "file không có nội dung chữ (có thể chỉ chứa hình ảnh)")
+                        continue
+                else:
+                    decoded = raw_bytes.decode("utf-8", errors="replace").strip()
                 if decoded:
                     if len(decoded) > MAX_TEXT_FILE_CHARS:
                         decoded = decoded[:MAX_TEXT_FILE_CHARS] + "\n... (đã cắt bớt do file quá dài)"
-                    text_blocks.append(f"[Nội dung file `{attachment.filename}`]:\n```\n{decoded}\n```")
+                    text_blocks.append(f"[Nội dung file `{filename}`]:\n```\n{decoded}\n```")
 
         return media, text_blocks
 
@@ -1303,11 +1459,11 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="teach",
-            description="Dạy kiến thức từ chữ, link web, file PDF/text hoặc ảnh (Manager Department / _ngkhoi.9999)",
+            description="Dạy kiến thức từ chữ, link, PDF, Word, Excel, PowerPoint, ảnh, âm thanh, video",
         )
         @app_commands.describe(
             content="Nội dung kiến thức, ghi chú hoặc link trang web công khai (tùy chọn nếu có đính kèm file)",
-            file="File PDF, ảnh (PNG/JPG/WEBP/GIF) hoặc file chữ/CSV/JSON/code để bot đọc và ghi nhớ",
+            file="PDF, Word, Excel, PowerPoint, ảnh, âm thanh, video hoặc file chữ/CSV/JSON/code",
         )
         async def teach_command(
             interaction: discord.Interaction,
@@ -1334,12 +1490,17 @@ class DiscordGeminiBot(commands.Bot):
             source_names: list[str] = []
             if file is not None:
                 media, text_blocks = await self._extract_attachments([file], limit=1)
-                if not media and not text_blocks:
+                readable_texts = [t for t in text_blocks if not t.startswith("[Hệ thống:")]
+                if not media and not readable_texts:
+                    reason = text_blocks[0] if text_blocks else ""
                     await interaction.followup.send(
-                        "File chưa được hỗ trợ hoặc vượt quá giới hạn dung lượng (ảnh/PDF tối đa 10 MB, file chữ/code tối đa 512 KB).",
+                        "File chưa được hỗ trợ hoặc vượt giới hạn dung lượng "
+                        "(ảnh/PDF 10 MB, Word/Excel/PowerPoint 15 MB, âm thanh/video 20 MB, file chữ/code 1 MB)."
+                        + (f"\n> {reason}" if reason else ""),
                         ephemeral=True,
                     )
                     return
+                text_blocks = readable_texts
                 source_names = [file.filename]
 
             result = await self._execute_knowledge_command(
