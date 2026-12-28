@@ -28,6 +28,7 @@ class BotConfig:
     guild_id: int | None
     port: int
     ai_chat_channel_id: int | None = 1573406966771097700
+    extra_ai_chat_channel_ids: tuple[int, ...] = ()
     knowledge_channel_id: int | None = 1572937441453539338
     event_channel_id: int | None = 1583904243142754416
     event_result_channel_id: int | None = 1586639651832336516
@@ -44,6 +45,20 @@ class BotConfig:
     gemini_display_model: str = "gemini-3.5-flash-lite"
     secondary_fallback_model: str | None = None
     primary_timeout: float = 15.0
+
+    @property
+    def all_ai_chat_channel_ids(self) -> tuple[int, ...]:
+        """Return ordered deduplicated AI auto-reply channel IDs."""
+        result: list[int] = []
+        seen: set[int] = set()
+        if self.ai_chat_channel_id is not None:
+            result.append(self.ai_chat_channel_id)
+            seen.add(self.ai_chat_channel_id)
+        for cid in self.extra_ai_chat_channel_ids:
+            if cid not in seen:
+                seen.add(cid)
+                result.append(cid)
+        return tuple(result)
 
     @property
     def all_fallback_models(self) -> tuple[str, ...]:
@@ -107,13 +122,28 @@ class BotConfig:
         except ValueError as exc:
             raise ValueError("PORT must be a valid integer.") from exc
 
-        raw_chat_channel = os.getenv("AI_CHAT_CHANNEL_ID", "1573406966771097700").strip()
+        raw_chat_channel = os.getenv(
+            "AI_CHAT_CHANNEL_ID", "1573406966771097700,1587169679833698396"
+        ).strip()
         ai_chat_channel_id: int | None = None
+        extra_ai_chat_channel_ids: tuple[int, ...] = ()
         if raw_chat_channel and raw_chat_channel.lower() not in ("none", "off", "0"):
-            try:
-                ai_chat_channel_id = int(raw_chat_channel)
-            except ValueError as exc:
-                raise ValueError("AI_CHAT_CHANNEL_ID must be a numeric Discord channel ID.") from exc
+            parsed_chat_ids: list[int] = []
+            for part in raw_chat_channel.split(","):
+                cleaned_id = part.strip()
+                if not cleaned_id or cleaned_id.lower() in ("none", "off", "0"):
+                    continue
+                try:
+                    cid = int(cleaned_id)
+                except ValueError as exc:
+                    raise ValueError(
+                        "AI_CHAT_CHANNEL_ID must be numeric Discord channel ID(s)."
+                    ) from exc
+                if cid not in parsed_chat_ids:
+                    parsed_chat_ids.append(cid)
+            if parsed_chat_ids:
+                ai_chat_channel_id = parsed_chat_ids[0]
+                extra_ai_chat_channel_ids = tuple(parsed_chat_ids[1:])
 
         raw_knowledge_channel = os.getenv("KNOWLEDGE_CHANNEL_ID", "1572937441453539338").strip()
         knowledge_channel_id: int | None = None
@@ -202,6 +232,7 @@ class BotConfig:
             guild_id=guild_id,
             port=port,
             ai_chat_channel_id=ai_chat_channel_id,
+            extra_ai_chat_channel_ids=extra_ai_chat_channel_ids,
             knowledge_channel_id=knowledge_channel_id,
             event_channel_id=event_channel_id,
             event_result_channel_id=event_result_channel_id,

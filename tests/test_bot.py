@@ -601,6 +601,7 @@ async def test_bot_execute_knowledge_command(tmp_path) -> None:
 
 def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     fixed_channel_id = 1573406966771097700
+    second_channel_id = 1587169679833698396
     assert (
         should_handle_ai_message(
             channel_id=fixed_channel_id,
@@ -612,10 +613,19 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     )
     assert (
         should_handle_ai_message(
+            channel_id=second_channel_id,
+            is_dm=False,
+            is_mentioned=False,
+            ai_chat_channel_ids=(fixed_channel_id, second_channel_id),
+        )
+        is True
+    )
+    assert (
+        should_handle_ai_message(
             channel_id=999999,
             is_dm=False,
             is_mentioned=True,
-            ai_chat_channel_id=fixed_channel_id,
+            ai_chat_channel_ids=(fixed_channel_id, second_channel_id),
         )
         is False
     )

@@ -126,13 +126,17 @@ def should_handle_ai_message(
     channel_id: int,
     is_dm: bool,
     is_mentioned: bool,
-    ai_chat_channel_id: int | None,
+    ai_chat_channel_id: int | None = None,
+    ai_chat_channel_ids: Sequence[int] | None = None,
 ) -> bool:
     """Return True when a message should trigger an AI reply."""
     if is_dm:
         return True
+    allowed_ids: set[int] = set(ai_chat_channel_ids or ())
     if ai_chat_channel_id is not None:
-        return channel_id == ai_chat_channel_id
+        allowed_ids.add(ai_chat_channel_id)
+    if allowed_ids:
+        return channel_id in allowed_ids
     return is_mentioned
 
 
@@ -435,6 +439,7 @@ class DiscordGeminiBot(commands.Bot):
             "fallback_models": list(self.ai_service.fallback_models),
             "thinking_level": self.config.thinking_level or "default",
             "ai_chat_channel_id": self.config.ai_chat_channel_id,
+            "ai_chat_channel_ids": list(self.config.all_ai_chat_channel_ids),
             "knowledge_count": len(self.knowledge_store.list_entries()),
             "cloud_backup": self.knowledge_store.cloud_backup_enabled,
             "cloud_backup_error": self.knowledge_store.last_cloud_error,
@@ -1104,7 +1109,7 @@ class DiscordGeminiBot(commands.Bot):
         if (
             not is_dm
             and is_mentioned
-            and message.channel.id != self.config.ai_chat_channel_id
+            and message.channel.id not in self.config.all_ai_chat_channel_ids
             and is_named_knowledge_owner(message.author, self.config)
         ):
             cleaned_text = message.content.strip()
@@ -1141,7 +1146,7 @@ class DiscordGeminiBot(commands.Bot):
             channel_id=message.channel.id,
             is_dm=is_dm,
             is_mentioned=is_mentioned,
-            ai_chat_channel_id=self.config.ai_chat_channel_id,
+            ai_chat_channel_ids=self.config.all_ai_chat_channel_ids,
         ):
             await self.process_commands(message)
             return
@@ -1270,10 +1275,10 @@ class DiscordGeminiBot(commands.Bot):
                 value=f"`{self.config.thinking_level or 'default'}`",
                 inline=True,
             )
-            if self.config.ai_chat_channel_id is not None:
+            if self.config.all_ai_chat_channel_ids:
                 embed.add_field(
                     name="Kênh chat AI",
-                    value=f"<#{self.config.ai_chat_channel_id}>",
+                    value=" ".join(f"<#{cid}>" for cid in self.config.all_ai_chat_channel_ids),
                     inline=True,
                 )
             embed.add_field(
