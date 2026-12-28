@@ -53,7 +53,7 @@ from src.events import (
     parse_rename_application,
     parse_staff_roster_names,
 )
-from src.knowledge import KnowledgeStore
+from src.knowledge import KnowledgeStore, SkillStore
 from src.utils import split_message
 
 
@@ -483,6 +483,7 @@ class DiscordGeminiBot(commands.Bot):
         config: BotConfig,
         ai_service: GeminiChatService | None = None,
         knowledge_store: KnowledgeStore | None = None,
+        skill_store: SkillStore | None = None,
     ) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
@@ -492,6 +493,11 @@ class DiscordGeminiBot(commands.Bot):
         self.started_at = datetime.now(timezone.utc)
         self.knowledge_store = knowledge_store or KnowledgeStore(
             file_path=config.knowledge_file,
+            gist_id=config.knowledge_gist_id,
+            github_token=config.knowledge_github_token,
+        )
+        self.skill_store = skill_store or SkillStore(
+            file_path=config.skill_file,
             gist_id=config.knowledge_gist_id,
             github_token=config.knowledge_github_token,
         )
@@ -514,6 +520,7 @@ class DiscordGeminiBot(commands.Bot):
             fallback_models=config.all_fallback_models,
             primary_timeout=config.primary_timeout,
             knowledge_provider=self.knowledge_store.build_prompt_section,
+            skill_provider=self.skill_store.build_prompt_section,
         )
         self._commands_registered = False
         self._channel_backfilled = False
@@ -536,6 +543,7 @@ class DiscordGeminiBot(commands.Bot):
             "ai_chat_channel_id": self.config.ai_chat_channel_id,
             "ai_chat_channel_ids": list(self.config.all_ai_chat_channel_ids),
             "knowledge_count": len(self.knowledge_store.list_entries()),
+            "skill_count": len(self.skill_store.list_entries()),
             "cloud_backup": self.knowledge_store.cloud_backup_enabled,
             "cloud_backup_error": self.knowledge_store.last_cloud_error,
         }
@@ -549,8 +557,9 @@ class DiscordGeminiBot(commands.Bot):
         return any((getattr(role, "name", "") or "").strip().lower() in extra_roles for role in roles)
 
     async def setup_hook(self) -> None:
-        """Load persisted knowledge & events, register persistent views, and sync commands."""
+        """Load persisted knowledge, skills & events, register persistent views, and sync commands."""
         await self.knowledge_store.async_load()
+        await self.skill_store.async_load()
         await self.event_store.async_load()
 
         self.add_view(EventPanelView(self))
@@ -867,6 +876,119 @@ class DiscordGeminiBot(commands.Bot):
             return f"Đã xóa kiến thức **#{removed.id}**: {removed.content}"
 
         return "Lệnh kiến thức không hợp lệ."
+
+    async def _execute_skill_command(
+        self,
+        action: str,
+        arg: str,
+        *,
+        author: str,
+        media: Sequence[MediaInput] | None = None,
+        text_blocks: Sequence[str] | None = None,
+        source_names: Sequence[str] | None = None,
+    ) -> str:
+        """Run add/list/remove behavioral skill actions for `/teachskill`, `/skills`, `/forgetskill`."""
+        if action == "add":
+            cleaned_arg = arg.strip()
+            if text_blocks:
+                text_blocks = [t for t in text_blocks if not t.startswith("[Hệ thống:")]
+            has_media = bool(media)
+            has_text_files = bool(text_blocks)
+            if not cleaned_arg and not has_media and not has_text_files:
+                return "Hãy nhập quy tắc kỹ năng, link hoặc đính kèm file mẫu để dạy kỹ năng cho bot."
+
+            if len(self.skill_store.list_entries()) >= self.skill_store.max_skills:
+                return (
+                    f"Đã đạt giới hạn tối đa **{self.skill_store.max_skills} kỹ năng** để tránh tốn token và xung đột hành vi. "
+                    "Hãy dùng `/skills` để xem và `/forgetskill <id>` để xóa kỹ năng cũ trước khi thêm mới."
+                )
+
+            combined_input = cleaned_arg
+            if has_text_files:
+                files_section = "\n\n".join(text_blocks or ())
+                combined_input = (
+                    f"{cleaned_arg}\n\n{files_section}".strip() if cleaned_arg else files_section
+                )
+
+            has_urls = contains_url(cleaned_arg)
+            needs_distill = (
+                has_media
+                or has_text_files
+                or has_urls
+                or len(combined_input) > self.skill_store.max_chars
+            )
+
+            stored_content = combined_input
+            distilled_ok = False
+            if needs_distill:
+                if not self.ai_service.is_configured:
+                    if has_media or has_urls:
+                        return "Chưa cấu hình GEMINI_API_KEY nên bot chưa thể đọc link/file mẫu cho `/teachskill`."
+                else:
+                    try:
+                        summary = await self.ai_service.summarize_skill_source(
+                            combined_input, media=media
+                        )
+                        stored_content = summary
+                        distilled_ok = True
+                    except Exception:
+                        logger.warning(
+                            "Failed to distill skill via Gemini", exc_info=True
+                        )
+                        if has_media and not combined_input:
+                            return (
+                                "Không thể đọc/cô đọng file đính kèm lúc này. "
+                                "Vui lòng thử lại hoặc gõ trực tiếp quy tắc kỹ năng ngắn gọn."
+                            )
+
+            try:
+                entry = await self.skill_store.add(stored_content, author=author)
+            except ValueError as exc:
+                return str(exc)
+
+            total = len(self.skill_store.list_entries())
+            quota_label = f"{total}/{self.skill_store.max_skills}"
+            if distilled_ok:
+                source_hint = (
+                    f" từ `{', '.join(source_names)}`" if source_names else ""
+                )
+                return (
+                    f"Đã cô đọng{source_hint} và lưu kỹ năng **#{entry.id}** "
+                    f"(đang có **{quota_label}** kỹ năng — lưu riêng ở `discord_bot_skills.json`):\n"
+                    f"> {entry.content}"
+                )
+            return (
+                f"Đã tiếp thu kỹ năng **#{entry.id}** "
+                f"(đang có **{quota_label}** kỹ năng — lưu riêng ở `discord_bot_skills.json`):\n"
+                f"> {entry.content}"
+            )
+
+        if action == "list":
+            entries = self.skill_store.list_entries()
+            if not entries:
+                return "Hiện bot chưa được dạy kỹ năng xử lý nào. Dùng `/teachskill` để thêm."
+            lines = [
+                f"**Danh sách kỹ năng của bot ({len(entries)}/{self.skill_store.max_skills} kỹ năng):**"
+            ]
+            for entry in entries:
+                lines.append(f"- **#{entry.id}**: {entry.content} *(bởi `{entry.author}`)*")
+            return "\n".join(lines)
+
+        if action == "remove":
+            cleaned = arg.strip().lower()
+            if not cleaned:
+                return "Hãy nhập số ID kỹ năng cần xóa (vd: `1`)."
+            try:
+                entry_id = int(cleaned.lstrip("#"))
+            except ValueError:
+                return "ID không hợp lệ. Chỉ hỗ trợ xóa từng kỹ năng theo số ID (vd: `1`)."
+
+            removed = await self.skill_store.remove(entry_id)
+            if removed is None:
+                return f"Không tìm thấy kỹ năng **#{entry_id}**."
+            return f"Đã xóa kỹ năng **#{removed.id}**: {removed.content}"
+
+        return "Lệnh kỹ năng không hợp lệ."
 
     async def _extract_attachments(
         self,
@@ -1442,6 +1564,11 @@ class DiscordGeminiBot(commands.Bot):
                 value=f"{len(self.knowledge_store.list_entries())} mục",
                 inline=True,
             )
+            embed.add_field(
+                name="Kỹ năng đã học",
+                value=f"{len(self.skill_store.list_entries())}/{self.skill_store.max_skills} kỹ năng",
+                inline=True,
+            )
             if self.knowledge_store.cloud_backup_enabled:
                 backup_status = (
                     f"Lỗi Gist ({self.knowledge_store.last_cloud_error})"
@@ -1547,6 +1674,100 @@ class DiscordGeminiBot(commands.Bot):
 
             await interaction.response.defer(ephemeral=True)
             result = await self._execute_knowledge_command(
+                "remove", target, author=str(interaction.user)
+            )
+            await interaction.followup.send(result, ephemeral=True)
+
+        @self.tree.command(
+            name="teachskill",
+            description="Dạy kỹ năng/cách xử lý cho bot (tự cô đọng ngắn, lưu riêng không lẫn /teach)",
+        )
+        @app_commands.describe(
+            content="Mô tả kỹ năng, cách trình bày, quy trình xử lý hoặc link mẫu (tùy chọn nếu có file)",
+            file="File mẫu (PDF, Word, Excel, PowerPoint, ảnh, âm thanh, video, text) để bot rút ra kỹ năng",
+        )
+        async def teachskill_command(
+            interaction: discord.Interaction,
+            content: str = "",
+            file: discord.Attachment | None = None,
+        ) -> None:
+            if not is_knowledge_manager(interaction.user, self.config):
+                await interaction.response.send_message(
+                    self._permission_denied_message(), ephemeral=True
+                )
+                return
+
+            if not content.strip() and file is None:
+                await interaction.response.send_message(
+                    "Hãy nhập mô tả kỹ năng hoặc đính kèm file mẫu để dạy kỹ năng cho bot nhé.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+
+            media: list[MediaInput] = []
+            text_blocks: list[str] = []
+            source_names: list[str] = []
+            if file is not None:
+                media, text_blocks = await self._extract_attachments([file], limit=1)
+                readable_texts = [t for t in text_blocks if not t.startswith("[Hệ thống:")]
+                if not media and not readable_texts:
+                    reason = text_blocks[0] if text_blocks else ""
+                    await interaction.followup.send(
+                        "File chưa được hỗ trợ hoặc vượt giới hạn dung lượng "
+                        "(ảnh/PDF 10 MB, Word/Excel/PowerPoint 15 MB, âm thanh/video 20 MB, file chữ/code 1 MB)."
+                        + (f"\n> {reason}" if reason else ""),
+                        ephemeral=True,
+                    )
+                    return
+                text_blocks = readable_texts
+                source_names = [file.filename]
+
+            result = await self._execute_skill_command(
+                "add",
+                content,
+                author=str(interaction.user),
+                media=media,
+                text_blocks=text_blocks,
+                source_names=source_names,
+            )
+            for chunk in split_message(result):
+                await interaction.followup.send(chunk, ephemeral=True)
+
+        @self.tree.command(
+            name="skills",
+            description="Xem toàn bộ kỹ năng xử lý bot đang áp dụng (Manager Department / _ngkhoi.9999)",
+        )
+        async def skills_command(interaction: discord.Interaction) -> None:
+            if not is_knowledge_manager(interaction.user, self.config):
+                await interaction.response.send_message(
+                    self._permission_denied_message(), ephemeral=True
+                )
+                return
+
+            result = await self._execute_skill_command(
+                "list", "", author=str(interaction.user)
+            )
+            chunks = split_message(result)
+            await interaction.response.send_message(chunks[0], ephemeral=True)
+            for extra in chunks[1:]:
+                await interaction.followup.send(extra, ephemeral=True)
+
+        @self.tree.command(
+            name="forgetskill",
+            description="Xóa một kỹ năng của bot theo số ID (Manager Department / _ngkhoi.9999)",
+        )
+        @app_commands.describe(target="Số ID kỹ năng cần xóa (vd: 1)")
+        async def forgetskill_command(interaction: discord.Interaction, target: str) -> None:
+            if not is_knowledge_manager(interaction.user, self.config):
+                await interaction.response.send_message(
+                    self._permission_denied_message(), ephemeral=True
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            result = await self._execute_skill_command(
                 "remove", target, author=str(interaction.user)
             )
             await interaction.followup.send(result, ephemeral=True)
@@ -2035,9 +2256,12 @@ class DiscordGeminiBot(commands.Bot):
             embed.add_field(
                 name=f"HUẤN LUYỆN AI CHAT (Role `{self.config.manager_role_name}` hoặc `_ngkhoi.9999`)",
                 value=(
-                    "`/teach <nội dung>` — Dạy kiến thức mới cho bot\n"
+                    "`/teach <nội dung>` — Dạy kiến thức/dữ liệu mới cho bot\n"
                     "`/knowledge` — Xem các kiến thức bot đang nhớ (chỉ `_ngkhoi.9999`)\n"
-                    "`/forget <id>` — Xóa một mục kiến thức theo ID"
+                    "`/forget <id>` — Xóa một mục kiến thức theo ID\n"
+                    "`/teachskill <quy tắc>` — Dạy kỹ năng/cách xử lý cho bot\n"
+                    "`/skills` — Xem danh sách kỹ năng bot đang áp dụng\n"
+                    "`/forgetskill <id>` — Xóa một kỹ năng theo ID"
                 ),
                 inline=False,
             )

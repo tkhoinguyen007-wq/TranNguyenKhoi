@@ -36,7 +36,7 @@ from src.bot import (
 )
 from src.config import BotConfig
 from src.health import create_health_app
-from src.knowledge import KnowledgeStore
+from src.knowledge import KnowledgeStore, SkillStore
 from src.utils import split_message
 
 
@@ -600,6 +600,75 @@ async def test_bot_execute_knowledge_command(tmp_path) -> None:
     assert "Đã xóa kiến thức" in del_msg
 
 
+@pytest.mark.asyncio
+async def test_skill_store_limits_prompt_order_and_commands(tmp_path) -> None:
+    skill_store = SkillStore(
+        file_path=tmp_path / "skills.json",
+        gist_id="abc123",
+        github_token="ghp_test",
+        max_skills=2,
+        max_chars=80,
+    )
+    assert skill_store.gist_filename == "discord_bot_skills.json"
+
+    s1 = await skill_store.add("Khi tra số help, luôn trình bày dạng bảng ngắn gọn.", author="_ngkhoi.9999")
+    assert s1.id == 1
+
+    long_skill = "A" * 120
+    s2 = await skill_store.add(long_skill, author="ModA")
+    assert len(s2.content) == 80
+    assert s2.content.endswith("…")
+
+    with pytest.raises(ValueError, match="giới hạn tối đa"):
+        await skill_store.add("Kỹ năng thứ 3 vượt giới hạn", author="_ngkhoi.9999")
+
+    knowledge_store = KnowledgeStore(file_path=tmp_path / "knowledge.json")
+    await knowledge_store.add("Vo Tien: 35 help tháng 12", author="STAFF BOT")
+
+    fake_client = FakeGenAIClient()
+    service = GeminiChatService(
+        api_key=None,
+        model="gemini-3.5-flash-lite",
+        system_instruction="Base prompt.",
+        thinking_level="minimal",
+        knowledge_provider=knowledge_store.build_prompt_section,
+        skill_provider=skill_store.build_prompt_section,
+        client=fake_client,
+    )
+    await service.ask("sk:1", "Vo Tien có bao nhiêu help?")
+    sent_instruction = fake_client.aio.interactions.calls[0]["system_instruction"]
+    assert "[KỸ NĂNG & QUY TẮC XỬ LÝ CỦA BOT]" in sent_instruction
+    assert "[KIẾN THỨC BỔ SUNG TỪ NGƯỜI QUẢN LÝ]" in sent_instruction
+    assert sent_instruction.index("[KỸ NĂNG & QUY TẮC XỬ LÝ CỦA BOT]") < sent_instruction.index(
+        "[KIẾN THỨC BỔ SUNG TỪ NGƯỜI QUẢN LÝ]"
+    )
+
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.1-flash-lite",
+        thinking_level="minimal",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        knowledge_file=tmp_path / "bot_k.json",
+        skill_file=tmp_path / "bot_s.json",
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=service)
+    add_res = await bot._execute_skill_command(
+        "add", "Luôn trả lời ngắn gọn dưới 5 dòng.", author="_ngkhoi.9999"
+    )
+    assert "kỹ năng **#1**" in add_res
+    assert "discord_bot_skills.json" in add_res
+    list_res = await bot._execute_skill_command("list", "", author="_ngkhoi.9999")
+    assert "Luôn trả lời ngắn gọn dưới 5 dòng." in list_res
+    reject_all = await bot._execute_skill_command("remove", "all", author="_ngkhoi.9999")
+    assert "ID không hợp lệ" in reject_all
+    rm_res = await bot._execute_skill_command("remove", "1", author="_ngkhoi.9999")
+    assert "Đã xóa kỹ năng **#1**" in rm_res
+
+
 def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     fixed_channel_id = 1573406966771097700
     second_channel_id = 1587169679833698396
@@ -656,7 +725,7 @@ def test_should_handle_ai_message_fixed_channel_and_slash_commands() -> None:
     command_names = {cmd.name for cmd in bot.tree.get_commands()}
     assert "ask" not in command_names
     assert "time" not in command_names
-    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "reset", "help", "sukien", "nopanh", "setdiem", "xemnhiemvu", "trogiupsukien", "xemtop", "phanthuong"}.issubset(
+    assert {"ping", "info", "thi", "teach", "knowledge", "forget", "teachskill", "skills", "forgetskill", "reset", "help", "sukien", "nopanh", "setdiem", "xemnhiemvu", "trogiupsukien", "xemtop", "phanthuong"}.issubset(
         command_names
     )
     assert format_countdown_seconds(10) == "⏳ Đếm ngược: **10 giây**"

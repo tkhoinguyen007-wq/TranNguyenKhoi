@@ -15,7 +15,11 @@ import aiohttp
 logger = logging.getLogger(__name__)
 
 GIST_FILENAME = "discord_bot_knowledge.json"
+SKILL_GIST_FILENAME = "discord_bot_skills.json"
 GIST_API_URL = "https://api.github.com/gists/{gist_id}"
+
+MAX_SKILLS = 20
+MAX_SKILL_CHARS = 500
 
 
 @dataclass(frozen=True)
@@ -37,11 +41,13 @@ class KnowledgeStore:
         file_path: Path | str = Path("data/knowledge.json"),
         gist_id: str | None = None,
         github_token: str | None = None,
+        gist_filename: str = GIST_FILENAME,
     ) -> None:
         self.file_path = Path(file_path)
         raw_gist = gist_id.strip().rstrip("/") if gist_id else ""
         self.gist_id = raw_gist.split("/")[-1] if raw_gist else None
         self.github_token = github_token.strip() if github_token else None
+        self.gist_filename = gist_filename
         self._entries: list[KnowledgeEntry] = []
         self._next_id = 1
         self.last_cloud_error: str | None = None
@@ -128,7 +134,7 @@ class KnowledgeStore:
             return
 
         files = data.get("files") or {}
-        file_obj = files.get(GIST_FILENAME)
+        file_obj = files.get(self.gist_filename)
         if not file_obj or not file_obj.get("content"):
             return
 
@@ -136,9 +142,17 @@ class KnowledgeStore:
             remote_data = json.loads(file_obj["content"])
             self._deserialize(remote_data)
             self._save_local()
-            logger.info("Loaded %d knowledge entries from GitHub Gist", len(self._entries))
+            logger.info(
+                "Loaded %d entries from GitHub Gist (%s)",
+                len(self._entries),
+                self.gist_filename,
+            )
         except Exception:
-            logger.warning("Invalid JSON in GitHub Gist knowledge backup", exc_info=True)
+            logger.warning(
+                "Invalid JSON in GitHub Gist backup (%s)",
+                self.gist_filename,
+                exc_info=True,
+            )
 
     async def _save_cloud(self) -> None:
         if not self.cloud_backup_enabled:
@@ -152,7 +166,7 @@ class KnowledgeStore:
         url = GIST_API_URL.format(gist_id=self.gist_id)
         payload = {
             "files": {
-                GIST_FILENAME: {
+                self.gist_filename: {
                     "content": json.dumps(self._serialize(), ensure_ascii=False, indent=2)
                 }
             }
@@ -254,4 +268,54 @@ class KnowledgeStore:
         ]
         for entry in self._entries:
             lines.append(f"- (#{entry.id}) {entry.content}")
+        return "\n".join(lines)
+
+
+class SkillStore(KnowledgeStore):
+    """Stores compact behavioral skills/rules in a separate Gist file (`discord_bot_skills.json`)."""
+
+    def __init__(
+        self,
+        file_path: Path | str = Path("data/skills.json"),
+        gist_id: str | None = None,
+        github_token: str | None = None,
+        *,
+        max_skills: int = MAX_SKILLS,
+        max_chars: int = MAX_SKILL_CHARS,
+    ) -> None:
+        self.max_skills = max_skills
+        self.max_chars = max_chars
+        super().__init__(
+            file_path=file_path,
+            gist_id=gist_id,
+            github_token=github_token,
+            gist_filename=SKILL_GIST_FILENAME,
+        )
+
+    async def add(self, content: str, author: str, *, key: str | None = None) -> KnowledgeEntry:
+        """Add a behavioral skill enforcing max count and compact character budget."""
+        cleaned = content.strip()
+        if not cleaned:
+            raise ValueError("Nội dung kỹ năng không được để trống.")
+        if len(self._entries) >= self.max_skills:
+            raise ValueError(
+                f"Đã đạt giới hạn tối đa **{self.max_skills} kỹ năng** để tránh tốn token và xung đột hành vi. "
+                "Hãy dùng `/skills` để xem và `/forgetskill <id>` để xóa kỹ năng cũ trước khi thêm mới."
+            )
+        if len(cleaned) > self.max_chars:
+            cleaned = cleaned[: self.max_chars - 1].rstrip() + "…"
+        return await super().add(cleaned, author=author, key=key)
+
+    def build_prompt_section(self) -> str:
+        """Format stored skills as behavioral rules injected before knowledge facts."""
+        if not self._entries:
+            return ""
+
+        lines = [
+            "[KỸ NĂNG & QUY TẮC XỬ LÝ CỦA BOT]",
+            "Hãy luôn tuân thủ các kỹ năng, phong cách và quy trình sau khi trả lời người dùng hoặc xử lý dữ liệu/file từ /teach.",
+            "Nguyên tắc lõi: KHÔNG bịa đặt số liệu, giữ an toàn thông tin; nếu 2 kỹ năng trùng chủ đề thì ưu tiên kỹ năng có số ID lớn hơn (mới hơn):",
+        ]
+        for entry in self._entries:
+            lines.append(f"- (Skill #{entry.id}) {entry.content}")
         return "\n".join(lines)

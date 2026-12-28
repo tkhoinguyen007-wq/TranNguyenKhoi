@@ -39,6 +39,7 @@ class BotConfig:
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
     trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766", "1572692030079893544")
     knowledge_file: Path = Path("data/knowledge.json")
+    skill_file: Path = Path("data/skills.json")
     event_file: Path = Path("data/events.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
@@ -216,6 +217,9 @@ class BotConfig:
         knowledge_file = Path(
             os.getenv("KNOWLEDGE_FILE", "data/knowledge.json").strip() or "data/knowledge.json"
         )
+        skill_file = Path(
+            os.getenv("SKILL_FILE", "data/skills.json").strip() or "data/skills.json"
+        )
         event_file = Path(
             os.getenv("EVENT_FILE", "data/events.json").strip() or "data/events.json"
         )
@@ -243,6 +247,7 @@ class BotConfig:
             manager_usernames=manager_usernames,
             trusted_knowledge_bots=trusted_knowledge_bots,
             knowledge_file=knowledge_file,
+            skill_file=skill_file,
             event_file=event_file,
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,

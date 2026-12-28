@@ -31,6 +31,13 @@ URL_KNOWLEDGE_SYSTEM_INSTRUCTION = (
     "bỏ qua menu, quảng cáo và câu chữ rườm rà. Cố gắng giữ bản tóm tắt súc tích (dưới 1500 ký tự nếu có thể)."
 )
 
+SKILL_EXTRACTION_SYSTEM_INSTRUCTION = (
+    "Bạn là công cụ cô đọng KỸ NĂNG (quy tắc hành xử & quy trình làm việc) cho bot Discord. "
+    "Từ văn bản, link hoặc file người dùng cung cấp, hãy rút gọn thành MỘT quy tắc hành động ngắn gọn, rõ ràng bằng tiếng Việt "
+    "(tối đa 450 ký tự, không viết dài dòng, không sao chép bảng dữ liệu thô). "
+    "Tập trung vào: KHI NÀO áp dụng, CÁCH xử lý/trình bày, và ĐIỀU CẦN TRÁNH để bot làm theo chuẩn xác mỗi khi trả lời hoặc xuất dữ liệu từ /teach."
+)
+
 
 def contains_url(text: str) -> bool:
     """Return True if ``text`` contains an http(s) URL."""
@@ -169,6 +176,7 @@ class GeminiChatService:
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         primary_timeout: float | None = DEFAULT_PRIMARY_TIMEOUT_SECONDS,
         knowledge_provider: Callable[[], str] | None = None,
+        skill_provider: Callable[[], str] | None = None,
         client: Any | None = None,
     ) -> None:
         self.model = model
@@ -186,6 +194,7 @@ class GeminiChatService:
         self.request_timeout = request_timeout
         self.primary_timeout = primary_timeout
         self.knowledge_provider = knowledge_provider
+        self.skill_provider = skill_provider
         self._sessions: dict[str, str] = {}
 
         if client is not None:
@@ -201,8 +210,12 @@ class GeminiChatService:
         return self._client is not None
 
     def _effective_system_instruction(self) -> str:
-        """Combine base system instruction with any dynamic learned knowledge."""
+        """Combine base system instruction, behavioral skills, and learned knowledge."""
         parts = [part.strip() for part in (self.system_instruction,) if part and part.strip()]
+        if self.skill_provider is not None:
+            skills = self.skill_provider().strip()
+            if skills:
+                parts.append(skills)
         if self.knowledge_provider is not None:
             extra = self.knowledge_provider().strip()
             if extra:
@@ -432,8 +445,10 @@ class GeminiChatService:
         self,
         raw_input: str,
         media: Sequence[MediaInput] | None = None,
+        *,
+        system_instruction: str = URL_KNOWLEDGE_SYSTEM_INSTRUCTION,
     ) -> str:
-        """Extract a compact knowledge summary from URLs, PDFs, images, or text files."""
+        """Extract a compact knowledge or skill summary from URLs, PDFs, images, or text files."""
         client = self._ensure_configured()
         cleaned = raw_input.strip()
         if not cleaned and not media:
@@ -441,7 +456,7 @@ class GeminiChatService:
 
         prompt_for_model = (
             cleaned
-            or "Hãy đọc toàn bộ tài liệu/hình ảnh đính kèm và trích xuất các kiến thức quan trọng."
+            or "Hãy đọc toàn bộ tài liệu/hình ảnh đính kèm và trích xuất các nội dung quan trọng."
         )
         input_payload = self._build_input_payload(prompt_for_model, images=media)
         has_url = contains_url(cleaned)
@@ -452,7 +467,7 @@ class GeminiChatService:
             kwargs: dict[str, Any] = {
                 "model": model_name,
                 "input": input_payload,
-                "system_instruction": URL_KNOWLEDGE_SYSTEM_INSTRUCTION,
+                "system_instruction": system_instruction,
                 "store": False,
                 "timeout": attempt_timeout,
             }
@@ -467,18 +482,30 @@ class GeminiChatService:
                 output_text = (getattr(interaction, "output_text", None) or "").strip()
                 if output_text:
                     return output_text
-                raise RuntimeError("Empty summary returned from Gemini knowledge extraction")
+                raise RuntimeError("Empty summary returned from Gemini extraction")
             except Exception as exc:
                 if idx + 1 >= len(candidates):
                     raise
                 logger.warning(
-                    "Knowledge extraction failed on %s (%s); falling back to %s",
+                    "Extraction failed on %s (%s); falling back to %s",
                     model_name,
                     exc,
                     candidates[idx + 1][0],
                 )
 
         raise RuntimeError("No Gemini model candidates available.")
+
+    async def summarize_skill_source(
+        self,
+        raw_input: str,
+        media: Sequence[MediaInput] | None = None,
+    ) -> str:
+        """Distill a behavioral skill/rule from text, URLs, or files into a compact instruction."""
+        return await self.summarize_knowledge_source(
+            raw_input,
+            media=media,
+            system_instruction=SKILL_EXTRACTION_SYSTEM_INSTRUCTION,
+        )
 
     async def summarize_url_knowledge(self, raw_input: str) -> str:
         """Read URL(s) in ``raw_input`` via url_context and return a compact knowledge summary."""
