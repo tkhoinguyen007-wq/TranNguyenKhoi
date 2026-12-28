@@ -131,10 +131,10 @@ class GeminiChatService:
     def __init__(
         self,
         api_key: str | None,
-        model: str = "gemini-3.8-flash",
+        model: str = "gemini-3.5-flash-lite",
         system_instruction: str = "",
-        thinking_level: str | None = "low",
-        fallback_model: str | None = "gemini-3.5-flash-lite",
+        thinking_level: str | None = "minimal",
+        fallback_model: str | None = "gemini-3.1-flash-lite",
         fallback_models: Sequence[str] | None = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         primary_timeout: float | None = DEFAULT_PRIMARY_TIMEOUT_SECONDS,

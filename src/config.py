@@ -41,7 +41,7 @@ class BotConfig:
     event_file: Path = Path("data/events.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
-    gemini_display_model: str = "gemini-3.8-flash"
+    gemini_display_model: str = "gemini-3.5-flash-lite"
     secondary_fallback_model: str | None = None
     primary_timeout: float = 15.0
 
@@ -68,10 +68,10 @@ class BotConfig:
         discord_token = os.getenv("DISCORD_TOKEN", "").strip()
         gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip() or None
         gemini_model = (
-            os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+            os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
         )
-        fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or None
-        raw_secondary_fallback = os.getenv("GEMINI_FALLBACK_MODEL_2", "gemini-3.1-flash-lite").strip()
+        fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite").strip() or None
+        raw_secondary_fallback = os.getenv("GEMINI_FALLBACK_MODEL_2", "").strip()
         secondary_fallback_model = (
             None if raw_secondary_fallback.lower() in ("", "none", "off") else raw_secondary_fallback
         )
@@ -79,7 +79,7 @@ class BotConfig:
             os.getenv("GEMINI_DISPLAY_MODEL", "").strip() or gemini_model
         )
 
-        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
+        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower()
         thinking_level = None if raw_thinking in ("", "none", "default") else raw_thinking
 
         raw_primary_timeout = os.getenv("GEMINI_PRIMARY_TIMEOUT", "15").strip()
