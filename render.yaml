@@ -18,7 +18,7 @@ services:
       - key: GEMINI_DISPLAY_MODEL
         value: gemini-3.5-flash-lite
       - key: GEMINI_THINKING_LEVEL
-        value: minimal
+        value: low
       - key: GEMINI_PRIMARY_TIMEOUT
         value: "15"
       - key: BOT_SYSTEM_INSTRUCTION

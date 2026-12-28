@@ -95,7 +95,7 @@ class BotConfig:
             os.getenv("GEMINI_DISPLAY_MODEL", "").strip() or gemini_model
         )
 
-        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower()
+        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
         thinking_level = None if raw_thinking in ("", "none", "default") else raw_thinking
 
         raw_primary_timeout = os.getenv("GEMINI_PRIMARY_TIMEOUT", "15").strip()

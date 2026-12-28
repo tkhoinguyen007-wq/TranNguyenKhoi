@@ -637,18 +637,19 @@ async def test_skill_store_limits_prompt_order_and_commands(tmp_path) -> None:
     )
     await service.ask("sk:1", "Vo Tien có bao nhiêu help?")
     sent_instruction = fake_client.aio.interactions.calls[0]["system_instruction"]
-    assert "[KỸ NĂNG & QUY TẮC XỬ LÝ CỦA BOT]" in sent_instruction
-    assert "[KIẾN THỨC BỔ SUNG TỪ NGƯỜI QUẢN LÝ]" in sent_instruction
-    assert sent_instruction.index("[KỸ NĂNG & QUY TẮC XỬ LÝ CỦA BOT]") < sent_instruction.index(
-        "[KIẾN THỨC BỔ SUNG TỪ NGƯỜI QUẢN LÝ]"
+    assert "[KỸ NĂNG & QUY TẮC BẮT BUỘC — ƯU TIÊN CAO NHẤT]" in sent_instruction
+    assert "[KIẾN THỨC & TÀI LIỆU THAM KHẢO TỪ NGƯỜI QUẢN LÝ]" in sent_instruction
+    assert sent_instruction.index("[KIẾN THỨC & TÀI LIỆU THAM KHẢO TỪ NGƯỜI QUẢN LÝ]") < sent_instruction.index(
+        "[KỸ NĂNG & QUY TẮC BẮT BUỘC — ƯU TIÊN CAO NHẤT]"
     )
+    assert service.active_session_count() == 1
 
     config = BotConfig(
         discord_token="dummy",
         gemini_api_key=None,
         gemini_model="gemini-3.5-flash-lite",
         fallback_model="gemini-3.1-flash-lite",
-        thinking_level="minimal",
+        thinking_level="low",
         system_instruction="Be helpful.",
         guild_id=None,
         port=8080,
@@ -659,6 +660,7 @@ async def test_skill_store_limits_prompt_order_and_commands(tmp_path) -> None:
     add_res = await bot._execute_skill_command(
         "add", "Luôn trả lời ngắn gọn dưới 5 dòng.", author="_ngkhoi.9999"
     )
+    assert service.active_session_count() == 0
     assert "kỹ năng **#1**" in add_res
     assert "discord_bot_skills.json" in add_res
     list_res = await bot._execute_skill_command("list", "", author="_ngkhoi.9999")

@@ -840,6 +840,7 @@ class DiscordGeminiBot(commands.Bot):
                             return "Không thể trích xuất nội dung từ file/ảnh đính kèm. Vui lòng thử lại sau."
 
             entry = await self.knowledge_store.add(stored_content, author=author)
+            self.ai_service.reset_all_sessions()
             total = len(self.knowledge_store.list_entries())
             if extracted_ok:
                 action_label = "Đã đọc link" if has_urls and not source_names else "Đã đọc tài liệu"
@@ -873,6 +874,7 @@ class DiscordGeminiBot(commands.Bot):
             removed = await self.knowledge_store.remove(entry_id)
             if removed is None:
                 return f"Không tìm thấy kiến thức **#{entry_id}**."
+            self.ai_service.reset_all_sessions()
             return f"Đã xóa kiến thức **#{removed.id}**: {removed.content}"
 
         return "Lệnh kiến thức không hợp lệ."
@@ -946,6 +948,7 @@ class DiscordGeminiBot(commands.Bot):
             except ValueError as exc:
                 return str(exc)
 
+            self.ai_service.reset_all_sessions()
             total = len(self.skill_store.list_entries())
             quota_label = f"{total}/{self.skill_store.max_skills}"
             if distilled_ok:
@@ -986,6 +989,7 @@ class DiscordGeminiBot(commands.Bot):
             removed = await self.skill_store.remove(entry_id)
             if removed is None:
                 return f"Không tìm thấy kỹ năng **#{entry_id}**."
+            self.ai_service.reset_all_sessions()
             return f"Đã xóa kỹ năng **#{removed.id}**: {removed.content}"
 
         return "Lệnh kỹ năng không hợp lệ."

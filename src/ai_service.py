@@ -170,7 +170,7 @@ class GeminiChatService:
         api_key: str | None,
         model: str = "gemini-3.5-flash-lite",
         system_instruction: str = "",
-        thinking_level: str | None = "minimal",
+        thinking_level: str | None = "low",
         fallback_model: str | None = "gemini-3.1-flash-lite",
         fallback_models: Sequence[str] | None = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -210,16 +210,16 @@ class GeminiChatService:
         return self._client is not None
 
     def _effective_system_instruction(self) -> str:
-        """Combine base system instruction, behavioral skills, and learned knowledge."""
+        """Combine base instruction, reference knowledge, and highest-priority behavioral skills last."""
         parts = [part.strip() for part in (self.system_instruction,) if part and part.strip()]
-        if self.skill_provider is not None:
-            skills = self.skill_provider().strip()
-            if skills:
-                parts.append(skills)
         if self.knowledge_provider is not None:
             extra = self.knowledge_provider().strip()
             if extra:
                 parts.append(extra)
+        if self.skill_provider is not None:
+            skills = self.skill_provider().strip()
+            if skills:
+                parts.append(skills)
         return "\n\n".join(parts)
 
     def _build_input_payload(
@@ -514,6 +514,12 @@ class GeminiChatService:
     def reset_session(self, session_key: str) -> bool:
         """Clear saved conversation state for the given session key."""
         return self._sessions.pop(session_key, None) is not None
+
+    def reset_all_sessions(self) -> int:
+        """Clear all saved conversation states so updated skills/knowledge take effect immediately."""
+        count = len(self._sessions)
+        self._sessions.clear()
+        return count
 
     def active_session_count(self) -> int:
         """Return the number of active conversation sessions in memory."""

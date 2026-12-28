@@ -262,8 +262,8 @@ class KnowledgeStore:
             return ""
 
         lines = [
-            "[KIẾN THỨC BỔ SUNG TỪ NGƯỜI QUẢN LÝ]",
-            "Hãy luôn ghi nhớ và áp dụng chính xác các thông tin, quy định và số liệu sau đây khi trả lời người dùng.",
+            "[KIẾN THỨC & TÀI LIỆU THAM KHẢO TỪ NGƯỜI QUẢN LÝ]",
+            "Đây là kho dữ liệu tham khảo của server. Chỉ sử dụng các phần phù hợp và KHÔNG bị cấm bởi mục [KỸ NĂNG & QUY TẮC BẮT BUỘC] ở cuối hướng dẫn.",
             "Nếu thành viên STAFF hỏi về số help trong tháng hoặc số help tích lũy (tổng số help từ khi tham gia đến hiện tại), hãy tra cứu đúng tên trong bảng số liệu mới nhất bên dưới và trả lời rõ ràng, chính xác:",
         ]
         for entry in self._entries:
@@ -312,8 +312,9 @@ class SkillStore(KnowledgeStore):
             return ""
 
         lines = [
-            "[KỸ NĂNG & QUY TẮC XỬ LÝ CỦA BOT]",
-            "Hãy luôn tuân thủ các kỹ năng, phong cách và quy trình sau khi trả lời người dùng hoặc xử lý dữ liệu/file từ /teach.",
+            "[KỸ NĂNG & QUY TẮC BẮT BUỘC — ƯU TIÊN CAO NHẤT]",
+            "BẮT BUỘC kiểm tra và tuân thủ NGHIÊM NGẶT mọi kỹ năng và ĐIỀU CẤM bên dưới trước khi trả lời (áp dụng cho cả lúc tạo câu hỏi/tình huống lẫn lúc đưa đáp án/giải thích).",
+            "Nếu bất kỳ kỹ năng nào CẤM dùng một nhóm luật, mã quy định, mức phạt hoặc tài liệu trong kho kiến thức phía trên (ví dụ cấm Luật S / S01, S02... hoặc CP/checkpoint/BKD), TUYỆT ĐỐI KHÔNG nhắc tên, KHÔNG trích dẫn, KHÔNG đặt câu hỏi và KHÔNG đưa vào đáp án.",
             "Nguyên tắc lõi: KHÔNG bịa đặt số liệu, giữ an toàn thông tin; nếu 2 kỹ năng trùng chủ đề thì ưu tiên kỹ năng có số ID lớn hơn (mới hơn):",
         ]
         for entry in self._entries:
