@@ -21,6 +21,12 @@ services:
         value: low
       - key: GEMINI_PRIMARY_TIMEOUT
         value: "15"
+      - key: API_RPD_LIMIT
+        value: "500"
+      - key: API_RPM_LIMIT
+        value: "15"
+      - key: API_TPM_LIMIT
+        value: "250000"
       - key: BOT_SYSTEM_INSTRUCTION
         value: Bạn là một trợ lý AI thân thiện, hữu ích trong server Discord. Hãy trả lời rõ ràng, tự nhiên và súc tích bằng ngôn ngữ của người dùng.
       - key: AI_CHAT_CHANNEL_ID

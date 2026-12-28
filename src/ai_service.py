@@ -6,11 +6,18 @@ import asyncio
 import base64
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from google import genai
+
+from src.api_metrics import (
+    GeminiUsageTracker,
+    extract_usage_tokens,
+    is_rate_limit_error,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -195,6 +202,7 @@ class GeminiChatService:
         self.primary_timeout = primary_timeout
         self.knowledge_provider = knowledge_provider
         self.skill_provider = skill_provider
+        self.usage_tracker = GeminiUsageTracker(primary_model=model)
         self._sessions: dict[str, str] = {}
 
         if client is not None:
@@ -293,19 +301,23 @@ class GeminiChatService:
         return self._client
 
     def _model_candidates(self) -> list[tuple[str, str | None]]:
-        """Return ordered primary + fallback `(model, thinking_level)` pairs."""
+        """Return ordered primary + fallback `(model, thinking_level)` pairs (respecting cooldown)."""
         primary_thinking = _thinking_level_for_model(
             self.model, self.thinking_level, is_fallback=False
         )
-        candidates: list[tuple[str, str | None]] = [(self.model, primary_thinking)]
+        primary_pair: tuple[str, str | None] = (self.model, primary_thinking)
+        fallback_pairs: list[tuple[str, str | None]] = []
         for fb_model in self.fallback_models:
             if fb_model == self.model:
                 continue
             fb_thinking = _thinking_level_for_model(
                 fb_model, self.thinking_level, is_fallback=True
             )
-            candidates.append((fb_model, fb_thinking))
-        return candidates
+            fallback_pairs.append((fb_model, fb_thinking))
+
+        if fallback_pairs and self.usage_tracker.is_primary_cooling_down():
+            return [*fallback_pairs, primary_pair]
+        return [primary_pair, *fallback_pairs]
 
     def _timeout_for_attempt(self, idx: int, total_candidates: int) -> float:
         """Use shorter timeout on primary model when fallback models are available."""
@@ -338,22 +350,35 @@ class GeminiChatService:
                 stream=False,
             )
             kwargs["timeout"] = attempt_timeout
+            attempt_start = time.perf_counter()
             try:
                 async with asyncio.timeout(attempt_timeout):
                     interaction = await client.aio.interactions.create(**kwargs)
+                latency_ms = (time.perf_counter() - attempt_start) * 1000.0
+                self.usage_tracker.record_success(
+                    model_name,
+                    latency_ms=latency_ms,
+                    tokens=extract_usage_tokens(interaction),
+                )
                 interaction_id = getattr(interaction, "id", None)
                 if interaction_id:
                     self._sessions[session_key] = interaction_id
                 output_text = (getattr(interaction, "output_text", None) or "").strip()
                 return output_text or "(Mình không nhận được nội dung phản hồi từ mô hình.)"
             except Exception as exc:
+                next_model = candidates[idx + 1][0] if idx + 1 < len(candidates) else None
+                self.usage_tracker.record_error(
+                    model_name,
+                    is_rate_limit=is_rate_limit_error(exc),
+                    fallback_model=next_model,
+                )
                 if idx + 1 >= len(candidates):
                     raise
                 logger.warning(
                     "Model %s failed (%s); falling back to %s",
                     model_name,
                     exc,
-                    candidates[idx + 1][0],
+                    next_model,
                 )
 
         raise RuntimeError("No Gemini model candidates available.")
@@ -375,6 +400,7 @@ class GeminiChatService:
         candidates = self._model_candidates()
         for idx, (model_name, thinking) in enumerate(candidates):
             emitted_any = False
+            stream_tokens = 0
             first_token_timeout = self._timeout_for_attempt(idx, len(candidates))
             kwargs = self._build_request_kwargs(
                 session_key,
@@ -384,6 +410,7 @@ class GeminiChatService:
                 images=images,
                 stream=True,
             )
+            attempt_start = time.perf_counter()
             try:
                 loop = asyncio.get_running_loop()
                 started_at = loop.time()
@@ -420,6 +447,10 @@ class GeminiChatService:
                             interaction_id = getattr(interaction, "id", None)
                             if interaction_id:
                                 self._sessions[session_key] = interaction_id
+                            if event_type == "interaction.completed":
+                                extracted = extract_usage_tokens(interaction) or extract_usage_tokens(event)
+                                if extracted > 0:
+                                    stream_tokens = extracted
                         elif event_type == "step.delta":
                             delta = getattr(event, "delta", None)
                             if getattr(delta, "type", None) == "text":
@@ -430,15 +461,28 @@ class GeminiChatService:
                         elif event_type == "error":
                             error_obj = getattr(event, "error", None)
                             raise RuntimeError(f"Gemini streaming error: {error_obj}")
+
+                latency_ms = (time.perf_counter() - attempt_start) * 1000.0
+                self.usage_tracker.record_success(
+                    model_name,
+                    latency_ms=latency_ms,
+                    tokens=stream_tokens,
+                )
                 return
             except Exception as exc:
+                next_model = candidates[idx + 1][0] if idx + 1 < len(candidates) else None
+                self.usage_tracker.record_error(
+                    model_name,
+                    is_rate_limit=is_rate_limit_error(exc),
+                    fallback_model=next_model,
+                )
                 if emitted_any or idx + 1 >= len(candidates):
                     raise
                 logger.warning(
                     "Streaming model %s failed (%s); falling back to %s",
                     model_name,
                     exc,
-                    candidates[idx + 1][0],
+                    next_model,
                 )
 
     async def summarize_knowledge_source(
@@ -476,21 +520,34 @@ class GeminiChatService:
             if thinking:
                 kwargs["generation_config"] = {"thinking_level": thinking}
 
+            attempt_start = time.perf_counter()
             try:
                 async with asyncio.timeout(attempt_timeout):
                     interaction = await client.aio.interactions.create(**kwargs)
+                latency_ms = (time.perf_counter() - attempt_start) * 1000.0
+                self.usage_tracker.record_success(
+                    model_name,
+                    latency_ms=latency_ms,
+                    tokens=extract_usage_tokens(interaction),
+                )
                 output_text = (getattr(interaction, "output_text", None) or "").strip()
                 if output_text:
                     return output_text
                 raise RuntimeError("Empty summary returned from Gemini extraction")
             except Exception as exc:
+                next_model = candidates[idx + 1][0] if idx + 1 < len(candidates) else None
+                self.usage_tracker.record_error(
+                    model_name,
+                    is_rate_limit=is_rate_limit_error(exc),
+                    fallback_model=next_model,
+                )
                 if idx + 1 >= len(candidates):
                     raise
                 logger.warning(
                     "Extraction failed on %s (%s); falling back to %s",
                     model_name,
                     exc,
-                    candidates[idx + 1][0],
+                    next_model,
                 )
 
         raise RuntimeError("No Gemini model candidates available.")

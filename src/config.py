@@ -46,6 +46,9 @@ class BotConfig:
     gemini_display_model: str = "gemini-3.5-flash-lite"
     secondary_fallback_model: str | None = None
     primary_timeout: float = 15.0
+    api_rpd_limit: int = 500
+    api_rpm_limit: int = 15
+    api_tpm_limit: int = 250_000
 
     @property
     def all_ai_chat_channel_ids(self) -> tuple[int, ...]:
@@ -103,6 +106,20 @@ class BotConfig:
             primary_timeout = float(raw_primary_timeout) if raw_primary_timeout else 15.0
         except ValueError as exc:
             raise ValueError("GEMINI_PRIMARY_TIMEOUT must be a valid number.") from exc
+
+        def _parse_positive_int(env_name: str, default_value: int) -> int:
+            raw_val = os.getenv(env_name, str(default_value)).strip()
+            if not raw_val:
+                return default_value
+            try:
+                parsed = int(raw_val)
+            except ValueError as exc:
+                raise ValueError(f"{env_name} must be a valid integer.") from exc
+            return max(1, parsed)
+
+        api_rpd_limit = _parse_positive_int("API_RPD_LIMIT", 500)
+        api_rpm_limit = _parse_positive_int("API_RPM_LIMIT", 15)
+        api_tpm_limit = _parse_positive_int("API_TPM_LIMIT", 250_000)
 
         system_instruction = (
             os.getenv("BOT_SYSTEM_INSTRUCTION", DEFAULT_SYSTEM_INSTRUCTION).strip()
@@ -254,4 +271,7 @@ class BotConfig:
             gemini_display_model=gemini_display_model,
             secondary_fallback_model=secondary_fallback_model,
             primary_timeout=primary_timeout,
+            api_rpd_limit=api_rpd_limit,
+            api_rpm_limit=api_rpm_limit,
+            api_tpm_limit=api_tpm_limit,
         )

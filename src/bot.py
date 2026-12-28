@@ -26,6 +26,7 @@ from src.ai_service import (
     contains_url,
     extract_urls,
 )
+from src.api_metrics import build_api_status_embed, ping_active_model
 from src.config import BotConfig
 from src.file_extract import (
     UnsupportedDocumentError,
@@ -523,6 +524,7 @@ class DiscordGeminiBot(commands.Bot):
             skill_provider=self.skill_store.build_prompt_section,
         )
         self._commands_registered = False
+        self._guild_commands_synced = False
         self._channel_backfilled = False
         self._staff_identities_synced = False
 
@@ -555,6 +557,45 @@ class DiscordGeminiBot(commands.Bot):
         extra_roles = {"manager department", "người quản lí", "người quản lý", "quyền quản lí", "quyền quản lý"}
         roles = getattr(user, "roles", None) or ()
         return any((getattr(role, "name", "") or "").strip().lower() in extra_roles for role in roles)
+
+    def is_api_manager(self, user: Any) -> bool:
+        """Return True if user holds a management/leadership role or Administrator permission."""
+        if self.is_event_manager(user):
+            return True
+        guild_perms = getattr(user, "guild_permissions", None)
+        if guild_perms is not None and getattr(guild_perms, "administrator", False):
+            return True
+        leadership_keywords = (
+            "quản lí",
+            "quản lý",
+            "ban lãnh đạo",
+            "ban lanh dao",
+            "lãnh đạo",
+            "lanh dao",
+            "manager",
+            "owner",
+            "admin",
+            "founder",
+            "director",
+        )
+        roles = getattr(user, "roles", None) or ()
+        for role in roles:
+            role_name = (getattr(role, "name", "") or "").strip().lower()
+            if any(keyword in role_name for keyword in leadership_keywords):
+                return True
+        return False
+
+    async def _build_api_embed(self) -> discord.Embed:
+        """Ping the active Gemini model (0 generation tokens) and render the 3-section status embed."""
+        snapshot = self.ai_service.usage_tracker.snapshot()
+        ping = await ping_active_model(self.config.gemini_api_key, snapshot.active_model)
+        return build_api_status_embed(
+            snapshot,
+            ping,
+            rpd_limit=self.config.api_rpd_limit,
+            rpm_limit=self.config.api_rpm_limit,
+            tpm_limit=self.config.api_tpm_limit,
+        )
 
     async def setup_hook(self) -> None:
         """Load persisted knowledge, skills & events, register persistent views, and sync commands."""
@@ -597,6 +638,25 @@ class DiscordGeminiBot(commands.Bot):
             name="#chat-với-ai",
         )
         await self.change_presence(status=discord.Status.online, activity=activity)
+
+        if not self._guild_commands_synced and self.guilds:
+            self._guild_commands_synced = True
+            for guild in self.guilds:
+                try:
+                    self.tree.copy_global_to(guild=guild)
+                    synced = await self.tree.sync(guild=guild)
+                    logger.info(
+                        "Direct-synced %d slash commands to server %s (%s)",
+                        len(synced),
+                        guild.name,
+                        guild.id,
+                    )
+                except discord.HTTPException as exc:
+                    logger.warning(
+                        "Direct guild slash sync failed for %s (status=%s)",
+                        guild.id,
+                        getattr(exc, "status", None),
+                    )
 
         if not self._channel_backfilled:
             self._channel_backfilled = True
@@ -1186,6 +1246,21 @@ class DiscordGeminiBot(commands.Bot):
         if self.user is not None and message.author.id == self.user.id:
             return
 
+        if not getattr(message.author, "bot", False):
+            raw_cmd = (message.content or "").strip().lower()
+            if raw_cmd in ("/api", "!api"):
+                if not self.is_api_manager(message.author):
+                    await message.reply(
+                        "Bạn không có quyền xem trạng thái API (chỉ dành cho Quản lí / Ban lãnh đạo).",
+                        mention_author=False,
+                        delete_after=10.0,
+                    )
+                    return
+                async with message.channel.typing():
+                    embed = await self._build_api_embed()
+                await message.reply(embed=embed, mention_author=False)
+                return
+
         is_dm = isinstance(message.channel, discord.DMChannel)
 
         # Handle "DONE" confirmation for /sukien tat
@@ -1484,6 +1559,22 @@ class DiscordGeminiBot(commands.Bot):
             await interaction.response.send_message(
                 f"Pong! Bot đang online — độ trễ **{latency_ms} ms**."
             )
+
+        @self.tree.command(
+            name="api",
+            description="Xem tình trạng hoạt động và hạn mức AI hôm nay (Quản lí / Ban lãnh đạo)",
+        )
+        async def api_command(interaction: discord.Interaction) -> None:
+            if not self.is_api_manager(interaction.user):
+                await interaction.response.send_message(
+                    "Bạn không có quyền xem trạng thái API (chỉ dành cho Quản lí / Ban lãnh đạo).",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(thinking=True)
+            embed = await self._build_api_embed()
+            await interaction.followup.send(embed=embed)
 
         @self.tree.command(name="thi", description="Đếm ngược thời gian theo giây")
         @app_commands.describe(thoi_gian="Thời gian đếm ngược tính theo giây (1 - 3600 giây)")
