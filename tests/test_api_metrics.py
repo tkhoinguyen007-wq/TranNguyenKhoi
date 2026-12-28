@@ -149,11 +149,22 @@ def test_embed_colors_3_sections_forecast_and_strict_minimal_constraints() -> No
     embed_yellow = build_api_status_embed(
         tracker_yellow.snapshot(now_vn=now_vn, now_mono=60.0),
         ok_ping,
+        display_primary_model="Gemini Helium",
+        display_fallback_model="Gemini 3.5 Flash",
         now_vn=now_vn,
     )
     assert embed_yellow.color == discord.Color.gold()
-    assert "gemini-3.1-flash-lite" in embed_yellow.fields[0].value
+    assert "Gemini 3.5 Flash" in embed_yellow.fields[0].value
     assert "dự phòng" in embed_yellow.fields[0].value.lower()
+
+    embed_primary_alias = build_api_status_embed(
+        tracker_green.snapshot(now_vn=now_vn, now_mono=100.0),
+        ok_ping,
+        display_primary_model="Gemini Helium",
+        display_fallback_model="Gemini 3.5 Flash",
+        now_vn=now_vn,
+    )
+    assert "Gemini Helium" in embed_primary_alias.fields[0].value
 
     # 3. Orange: >= 80% RPD and high burn rate -> ETA forecast
     tracker_orange = GeminiUsageTracker("gemini-3.5-flash-lite")

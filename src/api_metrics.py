@@ -302,6 +302,8 @@ def build_api_status_embed(
     rpd_limit: int = 500,
     rpm_limit: int = 15,
     tpm_limit: int = 250_000,
+    display_primary_model: str | None = None,
+    display_fallback_model: str | None = None,
     now_vn: datetime | None = None,
 ) -> discord.Embed:
     """Build a minimal, non-technical 3-field Discord Embed showing live Gemini API status."""
@@ -345,9 +347,11 @@ def build_api_status_embed(
 
     # 1) Model
     if snapshot.on_fallback:
-        model_line = f"`{snapshot.active_model}` *(đang chạy tạm model dự phòng do model chính bận)*"
+        shown_model = display_fallback_model or snapshot.active_model
+        model_line = f"`{shown_model}` *(đang chạy tạm model dự phòng do model chính bận)*"
     else:
-        model_line = f"`{snapshot.active_model}`"
+        shown_model = display_primary_model or snapshot.active_model
+        model_line = f"`{shown_model}`"
 
     if state == "red":
         if ping.error_kind == "not_configured":

@@ -43,7 +43,8 @@ class BotConfig:
     event_file: Path = Path("data/events.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
-    gemini_display_model: str = "gemini-3.5-flash-lite"
+    gemini_display_model: str = "Gemini Helium"
+    gemini_display_fallback_model: str = "Gemini 3.5 Flash"
     secondary_fallback_model: str | None = None
     primary_timeout: float = 15.0
     api_rpd_limit: int = 500
@@ -95,7 +96,11 @@ class BotConfig:
             None if raw_secondary_fallback.lower() in ("", "none", "off") else raw_secondary_fallback
         )
         gemini_display_model = (
-            os.getenv("GEMINI_DISPLAY_MODEL", "").strip() or gemini_model
+            os.getenv("GEMINI_DISPLAY_MODEL", "Gemini Helium").strip() or "Gemini Helium"
+        )
+        gemini_display_fallback_model = (
+            os.getenv("GEMINI_DISPLAY_FALLBACK_MODEL", "Gemini 3.5 Flash").strip()
+            or "Gemini 3.5 Flash"
         )
 
         raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
@@ -269,6 +274,7 @@ class BotConfig:
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,
             gemini_display_model=gemini_display_model,
+            gemini_display_fallback_model=gemini_display_fallback_model,
             secondary_fallback_model=secondary_fallback_model,
             primary_timeout=primary_timeout,
             api_rpd_limit=api_rpd_limit,

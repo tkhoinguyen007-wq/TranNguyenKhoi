@@ -595,6 +595,8 @@ class DiscordGeminiBot(commands.Bot):
             rpd_limit=self.config.api_rpd_limit,
             rpm_limit=self.config.api_rpm_limit,
             tpm_limit=self.config.api_tpm_limit,
+            display_primary_model=self.config.gemini_display_model,
+            display_fallback_model=self.config.gemini_display_fallback_model,
         )
 
     async def setup_hook(self) -> None:
@@ -1640,7 +1642,7 @@ class DiscordGeminiBot(commands.Bot):
             if self.ai_service.fallback_models:
                 embed.add_field(
                     name="Model dự phòng",
-                    value=" → ".join(f"`{m}`" for m in self.ai_service.fallback_models),
+                    value=f"`{self.config.gemini_display_fallback_model}`",
                     inline=True,
                 )
             embed.add_field(
