@@ -16,6 +16,7 @@ from google import genai
 logger = logging.getLogger(__name__)
 
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
+DEFAULT_PRIMARY_TIMEOUT_SECONDS = 15.0
 DEFAULT_IMAGE_PROMPT = "Hãy xem và mô tả chi tiết hình ảnh này."
 DEFAULT_DOCUMENT_PROMPT = "Hãy đọc và tóm tắt nội dung tài liệu này."
 _URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -76,25 +77,84 @@ class GeminiNotConfiguredError(RuntimeError):
     """Raised when Gemini AI is invoked without a configured GEMINI_API_KEY."""
 
 
+def _parse_model_list(*values: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Normalize one or more model strings/sequences into a deduplicated tuple."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if value is None:
+            continue
+        raw_items = [value] if isinstance(value, str) else list(value)
+        for raw in raw_items:
+            if not raw:
+                continue
+            for part in str(raw).split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    result.append(cleaned)
+    return tuple(result)
+
+
+def _thinking_level_for_model(
+    model_name: str,
+    configured: str | None,
+    *,
+    is_fallback: bool = False,
+) -> str | None:
+    """Resolve a valid thinking_level for a specific Gemini/Gemma model."""
+    lowered = model_name.lower()
+    if lowered.startswith("gemma-"):
+        return None
+    if lowered.startswith("gemini-2.5-flash-lite"):
+        if is_fallback:
+            return None
+        return "low" if configured == "minimal" else configured
+
+    supports_minimal = (
+        ("flash-lite" in lowered and not lowered.startswith("gemini-2.5"))
+        or lowered.startswith("gemini-3.6-flash")
+        or lowered.startswith("gemini-3-flash-preview")
+    )
+
+    if is_fallback:
+        return "minimal" if supports_minimal else "low"
+
+    if configured == "minimal" and not supports_minimal:
+        return "low"
+    return configured
+
+
 class GeminiChatService:
     """Manages stateful multi-turn conversations with Gemini via Interactions API."""
 
     def __init__(
         self,
         api_key: str | None,
-        model: str = "gemini-3.5-flash-lite",
+        model: str = "gemini-3.8-flash",
         system_instruction: str = "",
-        thinking_level: str | None = "high",
+        thinking_level: str | None = "low",
         fallback_model: str | None = "gemini-3.5-flash-lite",
+        fallback_models: Sequence[str] | None = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        primary_timeout: float | None = DEFAULT_PRIMARY_TIMEOUT_SECONDS,
         knowledge_provider: Callable[[], str] | None = None,
         client: Any | None = None,
     ) -> None:
         self.model = model
         self.system_instruction = system_instruction
         self.thinking_level = thinking_level
-        self.fallback_model = fallback_model
+        parsed_fallbacks = _parse_model_list(
+            fallback_models if fallback_models is not None else fallback_model
+        )
+        self.fallback_models: tuple[str, ...] = tuple(
+            name for name in parsed_fallbacks if name != model
+        )
+        self.fallback_model: str | None = (
+            self.fallback_models[0] if self.fallback_models else None
+        )
         self.request_timeout = request_timeout
+        self.primary_timeout = primary_timeout
         self.knowledge_provider = knowledge_provider
         self._sessions: dict[str, str] = {}
 
@@ -183,17 +243,25 @@ class GeminiChatService:
         return self._client
 
     def _model_candidates(self) -> list[tuple[str, str | None]]:
-        """Return primary and optional fallback `(model, thinking_level)` pairs."""
-        primary_thinking = self.thinking_level
-        if primary_thinking == "minimal" and (
-            self.model.startswith("gemini-4") or self.model == "gemini-helium"
-        ):
-            primary_thinking = "low"
+        """Return ordered primary + fallback `(model, thinking_level)` pairs."""
+        primary_thinking = _thinking_level_for_model(
+            self.model, self.thinking_level, is_fallback=False
+        )
         candidates: list[tuple[str, str | None]] = [(self.model, primary_thinking)]
-        if self.fallback_model and self.fallback_model != self.model:
-            fallback_thinking = "minimal" if "flash-lite" in self.fallback_model else "low"
-            candidates.append((self.fallback_model, fallback_thinking))
+        for fb_model in self.fallback_models:
+            if fb_model == self.model:
+                continue
+            fb_thinking = _thinking_level_for_model(
+                fb_model, self.thinking_level, is_fallback=True
+            )
+            candidates.append((fb_model, fb_thinking))
         return candidates
+
+    def _timeout_for_attempt(self, idx: int, total_candidates: int) -> float:
+        """Use shorter timeout on primary model when fallback models are available."""
+        if idx == 0 and total_candidates > 1 and self.primary_timeout and self.primary_timeout > 0:
+            return min(self.primary_timeout, self.request_timeout)
+        return self.request_timeout
 
     async def ask(
         self,
@@ -210,6 +278,7 @@ class GeminiChatService:
 
         candidates = self._model_candidates()
         for idx, (model_name, thinking) in enumerate(candidates):
+            attempt_timeout = self._timeout_for_attempt(idx, len(candidates))
             kwargs = self._build_request_kwargs(
                 session_key,
                 cleaned_prompt,
@@ -218,8 +287,9 @@ class GeminiChatService:
                 images=images,
                 stream=False,
             )
+            kwargs["timeout"] = attempt_timeout
             try:
-                async with asyncio.timeout(self.request_timeout):
+                async with asyncio.timeout(attempt_timeout):
                     interaction = await client.aio.interactions.create(**kwargs)
                 interaction_id = getattr(interaction, "id", None)
                 if interaction_id:
@@ -230,7 +300,7 @@ class GeminiChatService:
                 if idx + 1 >= len(candidates):
                     raise
                 logger.warning(
-                    "Primary model %s failed (%s); falling back to %s",
+                    "Model %s failed (%s); falling back to %s",
                     model_name,
                     exc,
                     candidates[idx + 1][0],
@@ -255,6 +325,7 @@ class GeminiChatService:
         candidates = self._model_candidates()
         for idx, (model_name, thinking) in enumerate(candidates):
             emitted_any = False
+            first_token_timeout = self._timeout_for_attempt(idx, len(candidates))
             kwargs = self._build_request_kwargs(
                 session_key,
                 cleaned_prompt,
@@ -264,9 +335,34 @@ class GeminiChatService:
                 stream=True,
             )
             try:
+                loop = asyncio.get_running_loop()
+                started_at = loop.time()
                 async with asyncio.timeout(self.request_timeout):
-                    stream = await client.aio.interactions.create(**kwargs)
-                    async for event in stream:
+                    stream = await asyncio.wait_for(
+                        client.aio.interactions.create(**kwargs),
+                        timeout=first_token_timeout,
+                    )
+                    aiter = stream.__aiter__()
+                    while True:
+                        if not emitted_any:
+                            remaining_first = first_token_timeout - (loop.time() - started_at)
+                            if remaining_first <= 0:
+                                raise TimeoutError(
+                                    f"Model {model_name} timed out before first token"
+                                )
+                            try:
+                                event = await asyncio.wait_for(
+                                    aiter.__anext__(),
+                                    timeout=remaining_first,
+                                )
+                            except StopAsyncIteration:
+                                break
+                        else:
+                            try:
+                                event = await aiter.__anext__()
+                            except StopAsyncIteration:
+                                break
+
                         event_type = getattr(event, "event_type", None)
 
                         if event_type in ("interaction.created", "interaction.completed"):
@@ -289,7 +385,7 @@ class GeminiChatService:
                 if emitted_any or idx + 1 >= len(candidates):
                     raise
                 logger.warning(
-                    "Primary streaming model %s failed (%s); falling back to %s",
+                    "Streaming model %s failed (%s); falling back to %s",
                     model_name,
                     exc,
                     candidates[idx + 1][0],
@@ -315,12 +411,13 @@ class GeminiChatService:
 
         candidates = self._model_candidates()
         for idx, (model_name, thinking) in enumerate(candidates):
+            attempt_timeout = self._timeout_for_attempt(idx, len(candidates))
             kwargs: dict[str, Any] = {
                 "model": model_name,
                 "input": input_payload,
                 "system_instruction": URL_KNOWLEDGE_SYSTEM_INSTRUCTION,
                 "store": False,
-                "timeout": self.request_timeout,
+                "timeout": attempt_timeout,
             }
             if has_url:
                 kwargs["tools"] = [{"type": "url_context"}]
@@ -328,7 +425,7 @@ class GeminiChatService:
                 kwargs["generation_config"] = {"thinking_level": thinking}
 
             try:
-                async with asyncio.timeout(self.request_timeout):
+                async with asyncio.timeout(attempt_timeout):
                     interaction = await client.aio.interactions.create(**kwargs)
                 output_text = (getattr(interaction, "output_text", None) or "").strip()
                 if output_text:

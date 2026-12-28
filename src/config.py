@@ -41,7 +41,24 @@ class BotConfig:
     event_file: Path = Path("data/events.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
-    gemini_display_model: str = "Gemini 4 Hydrogen"
+    gemini_display_model: str = "gemini-3.8-flash"
+    secondary_fallback_model: str | None = None
+    primary_timeout: float = 15.0
+
+    @property
+    def all_fallback_models(self) -> tuple[str, ...]:
+        """Return ordered deduplicated fallback models (excluding the primary model)."""
+        result: list[str] = []
+        seen: set[str] = {self.gemini_model}
+        for raw in (self.fallback_model, self.secondary_fallback_model):
+            if not raw:
+                continue
+            for part in raw.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    result.append(cleaned)
+        return tuple(result)
 
     @classmethod
     def from_env(cls) -> "BotConfig":
@@ -51,15 +68,25 @@ class BotConfig:
         discord_token = os.getenv("DISCORD_TOKEN", "").strip()
         gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip() or None
         gemini_model = (
-            os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+            os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
         )
         fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or None
+        raw_secondary_fallback = os.getenv("GEMINI_FALLBACK_MODEL_2", "gemini-3.1-flash-lite").strip()
+        secondary_fallback_model = (
+            None if raw_secondary_fallback.lower() in ("", "none", "off") else raw_secondary_fallback
+        )
         gemini_display_model = (
-            os.getenv("GEMINI_DISPLAY_MODEL", "Gemini 4 Hydrogen").strip() or "Gemini 4 Hydrogen"
+            os.getenv("GEMINI_DISPLAY_MODEL", "").strip() or gemini_model
         )
 
-        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "high").strip().lower()
+        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
         thinking_level = None if raw_thinking in ("", "none", "default") else raw_thinking
+
+        raw_primary_timeout = os.getenv("GEMINI_PRIMARY_TIMEOUT", "15").strip()
+        try:
+            primary_timeout = float(raw_primary_timeout) if raw_primary_timeout else 15.0
+        except ValueError as exc:
+            raise ValueError("GEMINI_PRIMARY_TIMEOUT must be a valid number.") from exc
 
         system_instruction = (
             os.getenv("BOT_SYSTEM_INSTRUCTION", DEFAULT_SYSTEM_INSTRUCTION).strip()
@@ -189,4 +216,6 @@ class BotConfig:
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,
             gemini_display_model=gemini_display_model,
+            secondary_fallback_model=secondary_fallback_model,
+            primary_timeout=primary_timeout,
         )

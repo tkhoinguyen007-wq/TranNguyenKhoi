@@ -412,6 +412,8 @@ class DiscordGeminiBot(commands.Bot):
             system_instruction=config.system_instruction,
             thinking_level=config.thinking_level,
             fallback_model=config.fallback_model,
+            fallback_models=config.all_fallback_models,
+            primary_timeout=config.primary_timeout,
             knowledge_provider=self.knowledge_store.build_prompt_section,
         )
         self._commands_registered = False
@@ -430,6 +432,7 @@ class DiscordGeminiBot(commands.Bot):
             "uptime": format_uptime(self.started_at),
             "ai_enabled": self.ai_service.is_configured,
             "model": self.config.gemini_display_model,
+            "fallback_models": list(self.ai_service.fallback_models),
             "thinking_level": self.config.thinking_level or "default",
             "ai_chat_channel_id": self.config.ai_chat_channel_id,
             "knowledge_count": len(self.knowledge_store.list_entries()),
@@ -1256,6 +1259,12 @@ class DiscordGeminiBot(commands.Bot):
             embed.add_field(name="Số server", value=str(len(self.guilds)), inline=True)
             embed.add_field(name="Gemini AI", value=ai_status, inline=True)
             embed.add_field(name="Model", value=f"`{self.config.gemini_display_model}`", inline=True)
+            if self.ai_service.fallback_models:
+                embed.add_field(
+                    name="Model dự phòng",
+                    value=" → ".join(f"`{m}`" for m in self.ai_service.fallback_models),
+                    inline=True,
+                )
             embed.add_field(
                 name="Thinking",
                 value=f"`{self.config.thinking_level or 'default'}`",

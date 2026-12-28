@@ -383,6 +383,65 @@ async def test_gemini_chat_service_falls_back_on_primary_error() -> None:
 
 
 @pytest.mark.asyncio
+async def test_gemini_chat_service_three_tier_fallback_and_primary_timeout() -> None:
+    import asyncio
+
+    class ThreeTierInteractions:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str | None]] = []
+
+        async def create(self, **kwargs):
+            model = kwargs["model"]
+            thinking = (kwargs.get("generation_config") or {}).get("thinking_level")
+            self.calls.append((model, thinking))
+            if model == "gemini-3.8-flash":
+                await asyncio.sleep(0.2)
+            if model == "gemini-3.5-flash-lite":
+                raise RuntimeError("429 quota exceeded")
+
+            async def ok_stream():
+                yield SimpleNamespace(
+                    event_type="step.delta",
+                    delta=SimpleNamespace(type="text", text="Tier 3 OK"),
+                )
+
+            return ok_stream()
+
+    tier_interactions = ThreeTierInteractions()
+    client = SimpleNamespace(aio=SimpleNamespace(interactions=tier_interactions))
+    service = GeminiChatService(
+        api_key=None,
+        model="gemini-3.8-flash",
+        fallback_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+        thinking_level="low",
+        primary_timeout=0.05,
+        request_timeout=2.0,
+        client=client,
+    )
+
+    chunks = [chunk async for chunk in service.stream_ask("fb3:1", "hello")]
+    assert "".join(chunks) == "Tier 3 OK"
+    assert tier_interactions.calls == [
+        ("gemini-3.8-flash", "low"),
+        ("gemini-3.5-flash-lite", "minimal"),
+        ("gemini-3.1-flash-lite", "minimal"),
+    ]
+
+    cfg = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.8-flash",
+        fallback_model="gemini-3.5-flash-lite",
+        secondary_fallback_model="gemini-3.1-flash-lite",
+        thinking_level="low",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+    )
+    assert cfg.all_fallback_models == ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
+
+@pytest.mark.asyncio
 async def test_gemini_chat_service_raises_when_unconfigured() -> None:
     service = GeminiChatService(api_key=None)
     assert service.is_configured is False
