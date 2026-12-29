@@ -1466,7 +1466,7 @@ Helper Hien Phuong
     assert is_rename_approval("# Không Duyệt!!! Name Non-Rp") is False
 
     store = EventStore(file_path=tmp_path / "events_staff.json")
-    t_start = datetime(2026, 12, 27, 10, 0, tzinfo=VN_TZ)
+    t_start = datetime.now(VN_TZ)
     await store.start_event(now=t_start)
     await store.update_staff_roster(parsed_roster)
 

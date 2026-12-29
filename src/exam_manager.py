@@ -659,8 +659,10 @@ class ExamManager:
 
                     header = (
                         f"### PHẦN 2 — TÌNH HUỐNG {idx}/{total_scenarios} "
-                        f"(`{err_cnt}` LỖI · `{round(err_cnt * cfg.points_per_scenario_error, 2):g}` ĐIỂM)\n"
-                        f"Chỉ rõ từng nhân vật và mã luật vi phạm (mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
+                        f"(`{round(err_cnt * cfg.points_per_scenario_error, 2):g}` ĐIỂM)\n"
+                        f"• **Gợi ý:** Tình huống này có **`{err_cnt}` lỗi vi phạm** luật SA-MP cần tìm "
+                        f"(mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
+                        f"• Hãy chỉ rõ từng nhân vật và mã luật vi phạm tương ứng.\n"
                         f"• Thời gian câu này: **{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s` · hết giờ <t:{end_unix}:R>)\n\n"
                         f"{sc.get('text', '').strip()}"
                     )

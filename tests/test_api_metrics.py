@@ -168,6 +168,7 @@ def test_embed_colors_3_sections_forecast_and_strict_minimal_constraints() -> No
 
     # 3. Orange: >= 80% RPD and high burn rate -> ETA forecast
     tracker_orange = GeminiUsageTracker("gemini-3.5-flash-lite")
+    tracker_orange._day_key = now_vn.strftime("%Y-%m-%d")
     tracker_orange._window_started_at = now_vn - timedelta(hours=2)
     tracker_orange._today_requests = 410
     tracker_orange._today_success = 410
