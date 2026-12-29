@@ -1602,10 +1602,10 @@ class DiscordGeminiBot(commands.Bot):
             name="clear",
             description="Xóa số lượng tin nhắn gần nhất tại kênh hiện tại (Quản lí / Ban lãnh đạo)",
         )
-        @app_commands.describe(so_luong="Số lượng tin nhắn cần xóa (1 - 100)")
+        @app_commands.describe(so_luong="Số lượng tin nhắn cần xóa (1 - 1000)")
         async def clear_command(
             interaction: discord.Interaction,
-            so_luong: app_commands.Range[int, 1, 100],
+            so_luong: app_commands.Range[int, 1, 1000],
         ) -> None:
             channel = interaction.channel
             perms = interaction.permissions
