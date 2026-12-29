@@ -145,6 +145,58 @@ def is_rename_approval(text: str) -> bool:
     return "duyệt" in cleaned or "duyet" in cleaned
 
 
+_RESIGN_HEADER_RE = re.compile(r"đơn\s*(?:xin\s*)?nghỉ\s*việc|don\s*(?:xin\s*)?nghi\s*viec", re.IGNORECASE)
+_RESIGN_NAME_RE = re.compile(r"^\s*[-*•+]?\s*(?:tên|ten|họ\s*tên|ho\s*ten|tên\s*ingame|ten\s*ingame)\s*[:：\-]\s*(.+)$", re.IGNORECASE)
+
+
+def parse_resign_application(text: str) -> str | None:
+    """Parse character name from a #don-nghi-viec resignation form.
+
+    Returns normalized character name (or "" if valid resignation form without name line),
+    or None if the message is not a resignation application.
+    """
+    raw_text = text or ""
+    cleaned_all = re.sub(r"[*`~]+", "", raw_text)
+    has_header = bool(_RESIGN_HEADER_RE.search(cleaned_all))
+    found_name = ""
+    has_role_or_reason = False
+
+    for raw_line in cleaned_all.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not found_name:
+            m_name = _RESIGN_NAME_RE.match(line)
+            if m_name:
+                found_name = normalize_character_name(m_name.group(1).strip())
+                continue
+        low = line.lower()
+        if low.startswith(("chức vụ", "chuc vu", "lý do", "lý dó", "ly do")):
+            has_role_or_reason = True
+
+    if not has_header and not (found_name and has_role_or_reason):
+        return None
+    return found_name
+
+
+def is_resign_approval(text: str) -> bool:
+    """Return True if a manager reply in #don-nghi-viec approves the resignation."""
+    return is_rename_approval(text)
+
+
+def is_valid_ingame_name(name: str) -> bool:
+    """Return True if ``name`` is a valid SA-MP Ingame name containing `_` (e.g. Tran_Nguyen_Khoi)."""
+    cleaned = (name or "").strip()
+    if not cleaned or " " in cleaned or "_" not in cleaned:
+        return False
+    if not (3 <= len(cleaned) <= 40):
+        return False
+    parts = [p for p in cleaned.split("_") if p]
+    if len(parts) < 2:
+        return False
+    return bool(re.fullmatch(r"[A-Za-z0-9_]+", cleaned))
+
+
 def now_vn() -> datetime:
     """Return current datetime in Vietnam timezone (UTC+7)."""
     return datetime.now(VN_TZ)
@@ -480,6 +532,69 @@ class EventStore:
         if save:
             await self.save()
         return canonical
+
+    async def remove_user_character_name(
+        self,
+        user_id: int,
+        *,
+        save: bool = True,
+    ) -> str | None:
+        """Unbind a Discord user's saved Ingame name (e.g. after approved resignation)."""
+        removed = self.user_characters.pop(str(user_id), None)
+        if removed is not None and save:
+            await self.save()
+        return removed
+
+    def is_name_in_roster(self, character_name: str) -> bool:
+        """Return True if ``character_name`` matches an active member in #danh-sach-doi-ngu."""
+        if not self.staff_roster or not character_name:
+            return False
+        target = re.sub(r"[^a-z0-9]+", "", character_name.lower())
+        if not target:
+            return False
+        for roster_name in self.staff_roster:
+            if re.sub(r"[^a-z0-9]+", "", roster_name.lower()) == target:
+                return True
+        return False
+
+    async def prune_resigned_user_characters(
+        self,
+        approved_resignations: dict[int, str],
+        *,
+        save: bool = True,
+    ) -> list[tuple[int, str]]:
+        """Remove bound Ingame names for users who have an approved resignation in #don-nghi-viec
+        AND are no longer listed in #danh-sach-doi-ngu. Keeps Cloud Gist clean."""
+        if not approved_resignations or not self.user_characters:
+            return []
+
+        resigned_name_keys = {
+            re.sub(r"[^a-z0-9]+", "", name.lower())
+            for name in approved_resignations.values()
+            if name
+        }
+        removed: list[tuple[int, str]] = []
+
+        for uid_str, stored_char in list(self.user_characters.items()):
+            try:
+                uid = int(uid_str)
+            except ValueError:
+                continue
+            stored_key = re.sub(r"[^a-z0-9]+", "", stored_char.lower())
+            is_resigned = (uid in approved_resignations) or (
+                bool(stored_key) and stored_key in resigned_name_keys
+            )
+            if not is_resigned:
+                continue
+            # If the user is currently listed in #danh-sach-doi-ngu, they are active (e.g. rejoined)
+            if self.staff_roster and self.is_name_in_roster(stored_char):
+                continue
+            self.user_characters.pop(uid_str, None)
+            removed.append((uid, stored_char))
+
+        if removed and save:
+            await self.save()
+        return removed
 
     def match_roster_name(self, display_name: str, username: str = "") -> str | None:
         """Match a Discord member's server nickname or username against staff_roster."""

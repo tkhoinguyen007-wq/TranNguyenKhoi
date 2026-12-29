@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
+from src.events import is_valid_ingame_name, normalize_character_name
 from src.samp_rules import (
     MAX_PRACTICE_ERRORS_PER_SCENARIO,
     MAX_PRACTICE_RULES,
@@ -101,10 +102,12 @@ def format_exam_room_name(creator_name: str, mode_key: str, *, fallback_id: int 
     return f"{creator_slug}-{mode_slug}"[:90]
 
 
-def format_exam_panel_text() -> str:
+def format_exam_panel_text(*, ingame_name: str | None = None) -> str:
     """Render the concise plain-text 4-button SA-MP Exam / Practice panel."""
+    name_line = f"-# Tên Ingame đã lưu: `{ingame_name}`\n" if ingame_name else ""
     return (
         "**LUYỆN TẬP / MÔ PHỎNG BÀI THI**\n"
+        f"{name_line}"
         "1. Bài thi SUPPORT *(có Role Helper)*\n"
         "2. Bài thi Manager Department *(có Role Support)*\n"
         "3. Bài thi Advisors *(có Role Support)*\n"
@@ -306,9 +309,16 @@ class ExamManager:
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         try:
-            # Resolve character name if known from STAFF roster
+            # Resolve character name bound to Discord account (must contain _)
             char_name = self.bot.event_store.get_user_character_name(interaction.user.id)
-            display_label = char_name or interaction.user.display_name
+            if not char_name or not is_valid_ingame_name(char_name):
+                await interaction.followup.send(
+                    "Bạn chưa đăng ký **tên Ingame có dấu `_`** (VD: `Tran_Nguyen_Khoi`). "
+                    "Hãy gõ lại `/thithu` để nhập tên Ingame trước nhé!",
+                    ephemeral=True,
+                )
+                return
+            display_label = char_name
             room_name = format_exam_room_name(
                 display_label, config.mode_key, fallback_id=interaction.user.id
             )
@@ -946,6 +956,43 @@ class ExamManager:
 
 
 # ==================== DISCORD VIEWS & MODALS ====================
+
+
+class ExamIngameNameModal(discord.ui.Modal, title="Nhập tên Ingame (bắt buộc có dấu _)"):
+    """Modal shown on /thithu when the user has not yet bound a valid Ingame_Name."""
+
+    ingame_input = discord.ui.TextInput(
+        label="Tên Ingame của bạn (có dấu gạch dưới _)",
+        placeholder="VD: Tran_Nguyen_Khoi",
+        required=True,
+        min_length=3,
+        max_length=40,
+    )
+
+    def __init__(self, bot: "DiscordGeminiBot") -> None:
+        super().__init__()
+        self.bot = bot
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        raw = (self.ingame_input.value or "").strip()
+        if not is_valid_ingame_name(raw):
+            await interaction.response.send_message(
+                "Tên Ingame không hợp lệ! Bắt buộc phải có dấu gạch dưới `_` và không chứa khoảng trắng "
+                "(VD: `Tran_Nguyen_Khoi`). Hãy gõ lại `/thithu` để nhập lại.",
+                ephemeral=True,
+            )
+            return
+
+        canonical = await self.bot.event_store.set_user_character_name(
+            interaction.user.id, normalize_character_name(raw)
+        )
+        view = ExamPanelView(self.bot)
+        await interaction.response.send_message(
+            content=f"Đã lưu tên Ingame **`{canonical}`** gắn với tài khoản Discord của bạn.\n\n"
+            + format_exam_panel_text(ingame_name=canonical),
+            view=view,
+            ephemeral=True,
+        )
 
 
 class ExamPanelView(discord.ui.View):

@@ -36,6 +36,7 @@ class BotConfig:
     exam_channel_id: int | None = 1587169679833698396
     staff_roster_channel_id: int | None = 911559626942742528
     rename_channel_id: int | None = 1094841576049619024
+    resign_channel_id: int | None = 867968143207837727
     manager_role_name: str = "Manager Department"
     manager_usernames: tuple[str, ...] = ("_ngkhoi.9999",)
     trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766", "1572692030079893544")
@@ -232,6 +233,14 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("RENAME_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
+        raw_resign_channel = os.getenv("RESIGN_CHANNEL_ID", "867968143207837727").strip()
+        resign_channel_id: int | None = None
+        if raw_resign_channel and raw_resign_channel.lower() not in ("none", "off", "0"):
+            try:
+                resign_channel_id = int(raw_resign_channel)
+            except ValueError as exc:
+                raise ValueError("RESIGN_CHANNEL_ID must be a numeric Discord channel ID.") from exc
+
         manager_role_name = (
             os.getenv("MANAGER_ROLE_NAME", "Manager Department").strip() or "Manager Department"
         )
@@ -279,6 +288,7 @@ class BotConfig:
             exam_channel_id=exam_channel_id,
             staff_roster_channel_id=staff_roster_channel_id,
             rename_channel_id=rename_channel_id,
+            resign_channel_id=resign_channel_id,
             manager_role_name=manager_role_name,
             manager_usernames=manager_usernames,
             trusted_knowledge_bots=trusted_knowledge_bots,

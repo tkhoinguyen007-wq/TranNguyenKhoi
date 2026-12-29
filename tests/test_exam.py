@@ -358,3 +358,46 @@ async def test_start_exam_creates_named_private_ticket_channel(tmp_path) -> None
     assert call_kwargs["overwrites"][mgr].view_channel is True
     assert interaction.followup.send.await_count == 1
     assert "<#888001>" in interaction.followup.send.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_ingame_name_validation_and_resignation_auto_prune(tmp_path) -> None:
+    from src.events import (
+        EventStore,
+        is_resign_approval,
+        is_valid_ingame_name,
+        parse_resign_application,
+    )
+
+    assert is_valid_ingame_name("Tran_Nguyen_Khoi") is True
+    assert is_valid_ingame_name("Vu_Viet_Duc") is True
+    assert is_valid_ingame_name("Tran Nguyen Khoi") is False
+    assert is_valid_ingame_name("Khoi") is False
+    assert is_valid_ingame_name("_Khoi") is False
+
+    form_ok = "[Đơn xin nghỉ việc]\n\nTên: Vu_Viet_Duc\nChức vụ: Helper\nLý dó: bận"
+    assert parse_resign_application(form_ok) == "Vu_Viet_Duc"
+    form_space = "Đơn xin nghỉ việc]\n\nTên: Jamal Musiala\nChức vụ: Helper\nLý do: bận"
+    assert parse_resign_application(form_space) == "Jamal_Musiala"
+    assert parse_resign_application("Chào mọi người") is None
+
+    assert is_resign_approval("Duyệt ! Cảm ơn bạn đã đóng góp") is True
+    assert is_resign_approval("**Duyệt !! Cảm Ơn Bạn**") is True
+    assert is_resign_approval("Không duyệt !\nĐã xử lí blacklist") is False
+
+    store = EventStore(file_path=tmp_path / "events.json")
+    await store.update_staff_roster(["Tran_Nguyen_Khoi", "Hatsune_Miku"])
+    await store.set_user_character_name(101, "Tran_Nguyen_Khoi")
+    await store.set_user_character_name(102, "Vu_Viet_Duc")
+    await store.set_user_character_name(103, "Hatsune_Miku")
+
+    # 102 resigned (approved) and is NOT in #danh-sach-doi-ngu -> MUST be pruned!
+    # 103 had an old approved resignation, but IS active in #danh-sach-doi-ngu -> MUST be kept!
+    # 101 never resigned -> MUST be kept!
+    pruned = await store.prune_resigned_user_characters(
+        {102: "Vu_Viet_Duc", 103: "Hatsune_Miku"}
+    )
+    assert pruned == [(102, "Vu_Viet_Duc")]
+    assert store.get_user_character_name(102) is None
+    assert store.get_user_character_name(101) == "Tran_Nguyen_Khoi"
+    assert store.get_user_character_name(103) == "Hatsune_Miku"

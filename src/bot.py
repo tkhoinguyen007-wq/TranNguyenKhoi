@@ -45,14 +45,22 @@ from src.event_views import (
     _sync_proof_log_messages,
     _update_log_message,
 )
-from src.exam_manager import ExamManager, ExamPanelView, format_exam_panel_text
+from src.exam_manager import (
+    ExamIngameNameModal,
+    ExamManager,
+    ExamPanelView,
+    format_exam_panel_text,
+)
 from src.events import (
     EventStore,
     format_event_announcement,
     format_log_card,
     format_points,
     is_rename_approval,
+    is_resign_approval,
+    is_valid_ingame_name,
     parse_rename_application,
+    parse_resign_application,
     parse_staff_roster_names,
 )
 from src.knowledge import KnowledgeStore, SkillStore
@@ -513,6 +521,7 @@ class DiscordGeminiBot(commands.Bot):
         self._event_rolling_users: set[int] = set()
         self._event_processing_missions: set[str] = set()
         self._event_supplement_targets: dict[int, str] = {}
+        self._approved_resignations: dict[int, str] = {}
         self.api_usage_tracker = GeminiUsageTracker(
             primary_model=config.gemini_model,
             file_path=config.api_usage_file,
@@ -687,10 +696,13 @@ class DiscordGeminiBot(commands.Bot):
             self._staff_identities_synced = True
             await self._sync_staff_identities()
 
-    async def _sync_staff_identities(self, rename_limit: int = 80) -> tuple[int, int]:
-        """Sync active STAFF roster from #danh-sach-doi-ngu and approved renames from #rename."""
+    async def _sync_staff_identities(
+        self, rename_limit: int = 80, resign_limit: int = 100
+    ) -> tuple[int, int]:
+        """Sync active STAFF roster, approved renames, and prune approved resignations."""
         roster_count = 0
         rename_count = 0
+        pruned_count = 0
         changed = False
 
         # 1. Load latest roster message from #danh-sach-doi-ngu
@@ -731,7 +743,7 @@ class DiscordGeminiBot(commands.Bot):
                         ref_id = getattr(ref, "message_id", None) if ref is not None else None
                         if (
                             ref_id in applications
-                            and self.is_event_manager(msg.author)
+                            and self.is_api_manager(msg.author)
                             and is_rename_approval(content)
                         ):
                             applicant_id, old_name, new_name = applications[ref_id]
@@ -748,13 +760,50 @@ class DiscordGeminiBot(commands.Bot):
                         self.config.rename_channel_id,
                     )
 
+        # 3. Scan #don-nghi-viec for approved resignations and prune departed users not in #danh-sach-doi-ngu
+        if self.config.resign_channel_id is not None:
+            resign_ch = await _fetch_text_channel(self, self.config.resign_channel_id)
+            if resign_ch is not None and hasattr(resign_ch, "history"):
+                resign_apps: dict[int, tuple[int, str]] = {}
+                try:
+                    async for msg in resign_ch.history(limit=resign_limit, oldest_first=True):
+                        if msg.author.bot:
+                            continue
+                        content = msg.content or ""
+                        parsed_name = parse_resign_application(content)
+                        if parsed_name is not None:
+                            resign_apps[msg.id] = (msg.author.id, parsed_name)
+                            continue
+                        ref = getattr(msg, "reference", None)
+                        ref_id = getattr(ref, "message_id", None) if ref is not None else None
+                        if (
+                            ref_id in resign_apps
+                            and self.is_api_manager(msg.author)
+                            and is_resign_approval(content)
+                        ):
+                            applicant_id, resigned_name = resign_apps[ref_id]
+                            self._approved_resignations[applicant_id] = resigned_name
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.warning(
+                        "Could not read resign channel %s",
+                        self.config.resign_channel_id,
+                    )
+
+            pruned = await self.event_store.prune_resigned_user_characters(
+                self._approved_resignations, save=False
+            )
+            if pruned:
+                pruned_count = len(pruned)
+                changed = True
+
         if changed:
             await self.event_store.save()
-        if roster_count or rename_count:
+        if roster_count or rename_count or pruned_count:
             logger.info(
-                "Synced STAFF identities: %d roster member(s), %d approved rename(s)",
+                "Synced STAFF identities: %d roster member(s), %d approved rename(s), %d resigned binding(s) pruned",
                 roster_count,
                 rename_count,
+                pruned_count,
             )
         return roster_count, rename_count
 
@@ -1331,7 +1380,14 @@ class DiscordGeminiBot(commands.Bot):
                 names = parse_staff_roster_names(extract_message_knowledge_text(message))
                 if names:
                     await self.event_store.update_staff_roster(names)
-                    logger.info("Updated STAFF roster from trusted bot (%d members)", len(names))
+                    pruned = await self.event_store.prune_resigned_user_characters(
+                        self._approved_resignations
+                    )
+                    logger.info(
+                        "Updated STAFF roster from trusted bot (%d members, %d resigned pruned)",
+                        len(names),
+                        len(pruned),
+                    )
                 return
             if (
                 not is_dm
@@ -1361,12 +1417,71 @@ class DiscordGeminiBot(commands.Bot):
             not is_dm
             and self.config.staff_roster_channel_id is not None
             and message.channel.id == self.config.staff_roster_channel_id
-            and self.is_event_manager(message.author)
+            and self.is_api_manager(message.author)
         ):
             names = parse_staff_roster_names(message.content or "")
             if names:
                 await self.event_store.update_staff_roster(names)
-                logger.info("Updated STAFF roster from %s (%d members)", message.author, len(names))
+                pruned = await self.event_store.prune_resigned_user_characters(
+                    self._approved_resignations
+                )
+                logger.info(
+                    "Updated STAFF roster from %s (%d members, %d resigned pruned)",
+                    message.author,
+                    len(names),
+                    len(pruned),
+                )
+
+        # Live resignation approval in #don-nghi-viec (reply "Duyệt" by a manager)
+        if (
+            not is_dm
+            and self.config.resign_channel_id is not None
+            and message.channel.id == self.config.resign_channel_id
+            and self.is_api_manager(message.author)
+            and message.reference
+            and message.reference.message_id
+            and is_resign_approval(message.content or "")
+        ):
+            ref_msg: discord.Message | None = None
+            if isinstance(message.reference.resolved, discord.Message):
+                ref_msg = message.reference.resolved
+            else:
+                try:
+                    ref_msg = await message.channel.fetch_message(message.reference.message_id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    ref_msg = None
+            if ref_msg is not None and not ref_msg.author.bot:
+                resigned_name = parse_resign_application(ref_msg.content or "")
+                if resigned_name is not None:
+                    self._approved_resignations[ref_msg.author.id] = resigned_name
+                    # Refresh latest #danh-sach-doi-ngu so we verify they are no longer listed
+                    if self.config.staff_roster_channel_id is not None:
+                        roster_ch = await _fetch_text_channel(
+                            self, self.config.staff_roster_channel_id
+                        )
+                        if roster_ch is not None and hasattr(roster_ch, "history"):
+                            try:
+                                async for rmsg in roster_ch.history(limit=5):
+                                    rnames = parse_staff_roster_names(
+                                        extract_message_knowledge_text(rmsg)
+                                    )
+                                    if rnames:
+                                        await self.event_store.update_staff_roster(
+                                            rnames, save=False
+                                        )
+                                        break
+                            except (discord.Forbidden, discord.HTTPException):
+                                pass
+                    pruned = await self.event_store.prune_resigned_user_characters(
+                        self._approved_resignations
+                    )
+                    logger.info(
+                        "Processed approved resignation in #don-nghi-viec for user %s (%s); pruned=%d",
+                        ref_msg.author.id,
+                        resigned_name,
+                        len(pruned),
+                    )
+            return
 
         # Live rename approval in #rename (reply "Duyệt" by a manager)
         if (
@@ -1606,7 +1721,12 @@ class DiscordGeminiBot(commands.Bot):
             description="Mở bảng Luyện tập / Mô phỏng bài thi SA-MP (chỉ mình bạn thấy)",
         )
         async def thithu_command(interaction: discord.Interaction) -> None:
-            panel_text = format_exam_panel_text()
+            stored_name = self.event_store.get_user_character_name(interaction.user.id)
+            if not stored_name or not is_valid_ingame_name(stored_name):
+                await interaction.response.send_modal(ExamIngameNameModal(self))
+                return
+
+            panel_text = format_exam_panel_text(ingame_name=stored_name)
             view = ExamPanelView(self)
             await interaction.response.send_message(
                 content=panel_text,
