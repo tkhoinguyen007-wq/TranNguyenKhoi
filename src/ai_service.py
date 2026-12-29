@@ -568,6 +568,75 @@ class GeminiChatService:
         """Read URL(s) in ``raw_input`` via url_context and return a compact knowledge summary."""
         return await self.summarize_knowledge_source(raw_input)
 
+    async def generate_stateless(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str = "",
+        include_knowledge: bool = False,
+        include_skills: bool = False,
+    ) -> str:
+        """Run a one-shot stateless Gemini request (with fallback & usage tracking)."""
+        client = self._ensure_configured()
+        parts: list[str] = []
+        if system_instruction.strip():
+            parts.append(system_instruction.strip())
+        if include_knowledge and self.knowledge_provider is not None:
+            kb = self.knowledge_provider().strip()
+            if kb:
+                parts.append(kb)
+        if include_skills and self.skill_provider is not None:
+            sk = self.skill_provider().strip()
+            if sk:
+                parts.append(sk)
+        full_instruction = "\n\n".join(parts)
+
+        candidates = self._model_candidates()
+        for idx, (model_name, thinking) in enumerate(candidates):
+            attempt_timeout = self._timeout_for_attempt(idx, len(candidates))
+            kwargs: dict[str, Any] = {
+                "model": model_name,
+                "input": prompt,
+                "store": False,
+                "timeout": attempt_timeout,
+            }
+            if full_instruction:
+                kwargs["system_instruction"] = full_instruction
+            if thinking:
+                kwargs["generation_config"] = {"thinking_level": thinking}
+
+            attempt_start = time.perf_counter()
+            try:
+                async with asyncio.timeout(attempt_timeout):
+                    interaction = await client.aio.interactions.create(**kwargs)
+                latency_ms = (time.perf_counter() - attempt_start) * 1000.0
+                self.usage_tracker.record_success(
+                    model_name,
+                    latency_ms=latency_ms,
+                    tokens=extract_usage_tokens(interaction),
+                )
+                output_text = (getattr(interaction, "output_text", None) or "").strip()
+                if output_text:
+                    return output_text
+                raise RuntimeError("Empty response from Gemini stateless generation")
+            except Exception as exc:
+                next_model = candidates[idx + 1][0] if idx + 1 < len(candidates) else None
+                self.usage_tracker.record_error(
+                    model_name,
+                    is_rate_limit=is_rate_limit_error(exc),
+                    fallback_model=next_model,
+                )
+                if idx + 1 >= len(candidates):
+                    raise
+                logger.warning(
+                    "Stateless model %s failed (%s); falling back to %s",
+                    model_name,
+                    exc,
+                    next_model,
+                )
+
+        raise RuntimeError("No Gemini model candidates available.")
+
     def reset_session(self, session_key: str) -> bool:
         """Clear saved conversation state for the given session key."""
         return self._sessions.pop(session_key, None) is not None

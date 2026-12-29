@@ -33,6 +33,7 @@ class BotConfig:
     event_channel_id: int | None = 1583904243142754416
     event_result_channel_id: int | None = 1586639651832336516
     event_log_channel_id: int | None = 1583905468873703704
+    exam_channel_id: int | None = 1587169679833698396
     staff_roster_channel_id: int | None = 911559626942742528
     rename_channel_id: int | None = 1094841576049619024
     manager_role_name: str = "Manager Department"
@@ -204,6 +205,14 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("EVENT_LOG_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
+        raw_exam_channel = os.getenv("EXAM_CHANNEL_ID", "1587169679833698396").strip()
+        exam_channel_id: int | None = None
+        if raw_exam_channel and raw_exam_channel.lower() not in ("none", "off", "0"):
+            try:
+                exam_channel_id = int(raw_exam_channel)
+            except ValueError as exc:
+                raise ValueError("EXAM_CHANNEL_ID must be a numeric Discord channel ID.") from exc
+
         raw_staff_roster_channel = os.getenv("STAFF_ROSTER_CHANNEL_ID", "911559626942742528").strip()
         staff_roster_channel_id: int | None = None
         if raw_staff_roster_channel and raw_staff_roster_channel.lower() not in ("none", "off", "0"):
@@ -263,6 +272,7 @@ class BotConfig:
             event_channel_id=event_channel_id,
             event_result_channel_id=event_result_channel_id,
             event_log_channel_id=event_log_channel_id,
+            exam_channel_id=exam_channel_id,
             staff_roster_channel_id=staff_roster_channel_id,
             rename_channel_id=rename_channel_id,
             manager_role_name=manager_role_name,

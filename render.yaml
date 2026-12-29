@@ -41,6 +41,8 @@ services:
         value: "1586639651832336516"
       - key: EVENT_LOG_CHANNEL_ID
         value: "1583905468873703704"
+      - key: EXAM_CHANNEL_ID
+        value: "1587169679833698396"
       - key: STAFF_ROSTER_CHANNEL_ID
         value: "911559626942742528"
       - key: RENAME_CHANNEL_ID

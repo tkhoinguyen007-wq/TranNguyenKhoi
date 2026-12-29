@@ -45,6 +45,7 @@ from src.event_views import (
     _sync_proof_log_messages,
     _update_log_message,
 )
+from src.exam_manager import ExamManager, ExamPanelView, format_exam_panel_embed
 from src.events import (
     EventStore,
     format_event_announcement,
@@ -523,6 +524,7 @@ class DiscordGeminiBot(commands.Bot):
             knowledge_provider=self.knowledge_store.build_prompt_section,
             skill_provider=self.skill_store.build_prompt_section,
         )
+        self.exam_manager = ExamManager(self)
         self._commands_registered = False
         self._guild_commands_synced = False
         self._channel_backfilled = False
@@ -606,6 +608,7 @@ class DiscordGeminiBot(commands.Bot):
         await self.event_store.async_load()
 
         self.add_view(EventPanelView(self))
+        self.add_view(ExamPanelView(self))
         self.add_dynamic_items(DynamicEventButton)
 
         if not self._commands_registered:
@@ -1248,6 +1251,10 @@ class DiscordGeminiBot(commands.Bot):
         if self.user is not None and message.author.id == self.user.id:
             return
 
+        # Capture answers inside active private exam threads (anti-edit) and skip AI chat there
+        if self.exam_manager.record_thread_message(message):
+            return
+
         if not getattr(message.author, "bot", False):
             raw_cmd = (message.content or "").strip().lower()
             if raw_cmd in ("/api", "!api"):
@@ -1577,6 +1584,45 @@ class DiscordGeminiBot(commands.Bot):
             await interaction.response.defer(thinking=True)
             embed = await self._build_api_embed()
             await interaction.followup.send(embed=embed)
+
+        @self.tree.command(
+            name="thithu",
+            description="Đăng bảng 4 nút Hệ thống thi thử & luyện tập SA-MP (Quản lí / Ban lãnh đạo)",
+        )
+        @app_commands.describe(
+            kenh="Kênh muốn gửi bảng thi thử (bỏ trống sẽ gửi vào #huấn-luyện-ai)"
+        )
+        async def thithu_command(
+            interaction: discord.Interaction,
+            kenh: discord.TextChannel | None = None,
+        ) -> None:
+            if not self.is_api_manager(interaction.user):
+                await interaction.response.send_message(
+                    "Chỉ Quản lí / Ban lãnh đạo mới có quyền mở bảng thi thử.",
+                    ephemeral=True,
+                )
+                return
+
+            target_channel: Any = kenh
+            if target_channel is None and self.config.exam_channel_id is not None:
+                target_channel = await _fetch_text_channel(self, self.config.exam_channel_id)
+            if target_channel is None:
+                target_channel = interaction.channel
+            if target_channel is None or not hasattr(target_channel, "send"):
+                await interaction.response.send_message(
+                    "Không tìm thấy kênh văn bản hợp lệ để gửi bảng thi thử.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            embed = format_exam_panel_embed()
+            view = ExamPanelView(self)
+            await target_channel.send(embed=embed, view=view)
+            await interaction.followup.send(
+                f"Đã gửi bảng **Hệ thống thi thử & luyện tập SA-MP** (4 nút) vào {target_channel.mention}!",
+                ephemeral=True,
+            )
 
         @self.tree.command(name="thi", description="Đếm ngược thời gian theo giây")
         @app_commands.describe(thoi_gian="Thời gian đếm ngược tính theo giây (1 - 3600 giây)")

@@ -1,0 +1,1066 @@
+"""Ticket-style SA-MP Exam & Practice system using Private Threads and 1-2 call Gemini JSON."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
+
+import discord
+
+from src.samp_rules import (
+    MAX_PRACTICE_ERRORS_PER_SCENARIO,
+    MAX_PRACTICE_RULES,
+    MAX_PRACTICE_SCENARIOS,
+    RULES_BY_CODE,
+    ComputedExamScore,
+    ExamModeConfig,
+    SampRule,
+    build_advisors_exam_config,
+    build_md_exam_config,
+    build_practice_exam_config,
+    build_support_exam_config,
+    compute_exam_score,
+    sample_rules,
+    sample_scenario_rule_sets,
+)
+from src.utils import split_message
+
+if TYPE_CHECKING:
+    from src.bot import DiscordGeminiBot
+
+
+logger = logging.getLogger(__name__)
+VN_TZ = timezone(timedelta(hours=7))
+
+
+def extract_json_object(raw_text: str) -> dict[str, Any]:
+    """Parse a JSON object from Gemini output, tolerating markdown code fences."""
+    cleaned = raw_text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    else:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+    data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("Expected top-level JSON object.")
+    return data
+
+
+def can_access_exam_mode(
+    user: Any,
+    required_roles: tuple[str, ...],
+    *,
+    is_manager: bool = False,
+) -> bool:
+    """Return True if ``user`` holds one of the required roles (or is a manager/owner)."""
+    if not required_roles or is_manager:
+        return True
+    roles = getattr(user, "roles", None) or ()
+    user_role_names = [(getattr(r, "name", "") or "").strip().lower() for r in roles]
+    for req in required_roles:
+        req_low = req.lower()
+        if any(req_low in name for name in user_role_names):
+            return True
+    return False
+
+
+def format_exam_panel_embed() -> discord.Embed:
+    """Render the clean 4-button SA-MP Exam / Practice control panel."""
+    embed = discord.Embed(
+        title="HỆ THỐNG THI THỬ & LUYỆN TẬP LUẬT SA-MP",
+        description=(
+            "Bấm nút bên dưới để mở **phòng thi riêng (Ticket)**.\n"
+            "Bot tự động phát đề, đếm ngược thời gian, chuyển phần và chấm điểm chi tiết sau khi kết thúc."
+        ),
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(
+        name="1. Thi thử Support (Thang 10 điểm)",
+        value=(
+            "• Yêu cầu Role: **Helper**\n"
+            "• Phần 1: 4 câu Luật SA-MP (`1đ`) · Phần 2: 2 Tình huống / 6 lỗi (`3đ`) · Phần 3: 2 lệnh game + 1 TH STAFF 4 ý a-b-c-d (`6đ`)"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="2. Thi thử Advisors (Thang 10 điểm)",
+        value=(
+            "• Yêu cầu Role: **Support**\n"
+            "• Phần 1: 6 câu Luật SA-MP (`1.5đ`) · Phần 2: 2 Tình huống phức tạp / 10 lỗi (`3.5đ`) · Phần 3: 2 câu lệnh/kiến thức + 2 TH STAFF (`5đ`)"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="3. Thi thử M.D — Manager Department (Thang 10đ + 5đ Dự phòng)",
+        value=(
+            "• Yêu cầu Role: **Support**\n"
+            "• Phần 1: 20 câu Luật SA-MP (`5đ`) · Phần 2: 2 Tình huống / 10 lỗi (`5đ`) · Phần 3 Dự phòng tùy chọn (`5đ`)"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="4. Chế độ Luyện tập (Tự do)",
+        value=(
+            "• Tự chỉnh số câu Luật (`0–37`), số Tình huống (`0–3`) và số lỗi vi phạm mỗi tình huống (`1–10`)."
+        ),
+        inline=False,
+    )
+    embed.set_footer(
+        text="Luật SA-MP: Đủ tên Tiếng Anh + Định nghĩa = +0.25đ · Thiếu/sai 1 trong 2 = +0.15đ · Sai cả 2 = 0đ"
+    )
+    return embed
+
+
+@dataclass
+class GeneratedExamContent:
+    """AI-generated Part 2 (SA-MP scenarios) + Part 3 (STAFF commands & cases) payload."""
+
+    scenarios: list[dict[str, Any]] = field(default_factory=list)
+    staff_commands: list[dict[str, Any]] = field(default_factory=list)
+    staff_cases: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class ExamSession:
+    """Live runtime state for a single private-thread exam ticket."""
+
+    session_id: str
+    user_id: int
+    user_display: str
+    thread_id: int
+    config: ExamModeConfig
+    asked_rules: list[SampRule]
+    scenario_rule_sets: list[list[SampRule]]
+    started_at: datetime = field(default_factory=lambda: datetime.now(VN_TZ))
+    accepting_answers: bool = False
+    current_stage: str = "init"  # "rules" | "scenarios" | "staff" | "done"
+    stage_answers: dict[str, list[str]] = field(
+        default_factory=lambda: {"rules": [], "scenarios": [], "staff": []}
+    )
+    step_done_event: asyncio.Event = field(default_factory=asyncio.Event)
+    cancelled: bool = False
+    generated_content: GeneratedExamContent | None = None
+    include_reserve_staff: bool = True
+    task: asyncio.Task[Any] | None = None
+
+
+EXAM_GEN_SYSTEM_INSTRUCTION = (
+    "Bạn là hội đồng ra đề thi SA-MP & Nghiệp vụ STAFF của server GTA-AE.\n"
+    "QUY TẮC BẮT BUỘC:\n"
+    "1. CHỈ trả về JSON hợp lệ duy nhất, KHÔNG kèm giải thích ngoài JSON.\n"
+    "2. Với TÌNH HUỐNG LUẬT SA-MP:\n"
+    "   - Dùng các nhân vật A, B, C, D... và diễn đạt hành vi vi phạm bằng từ ngữ đời thường/đồng nghĩa/trái nghĩa tự nhiên, "
+    "TUYỆT ĐỐI KHÔNG viết lộ mã luật (như DM, MG, CR, RK...) hay tên tiếng Anh trong đoạn văn đề bài.\n"
+    "   - Mỗi tình huống phải chứa ĐẦY ĐỦ và RÕ RÀNG đúng danh sách luật vi phạm được chỉ định, không thừa không thiếu.\n"
+    "3. Với NGHIỆP VỤ STAFF (Phần 3):\n"
+    "   - TUYỆT ĐỐI KHÔNG sử dụng Nội quy Staff mã S01..S33 hay luật xử phạt CP/checkpoint/BKD.\n"
+    "   - Tập trung hoàn toàn vào tình huống thực tế hỗ trợ người chơi, giữ bình tĩnh, xử lý đúng quy trình, phân quyền và câu gài bẫy thực tế (đặc biệt ý d).\n"
+    "   - Câu hỏi về lệnh game tập trung vào lệnh SA-MP/server phổ biến (/newb, /md, /animlist, /report, /me, /do, /b, /nhiemvu, lệnh hỗ trợ Helper/Support...)."
+)
+
+EXAM_GRADE_SYSTEM_INSTRUCTION = (
+    "Bạn là giám khảo chấm thi SA-MP & Nghiệp vụ STAFF nghiêm túc, công bằng và nhất quán của server GTA-AE.\n"
+    "CHỈ trả về JSON hợp lệ theo đúng schema được yêu cầu, KHÔNG thêm text ngoài JSON.\n"
+    "Quy tắc chấm:\n"
+    "- Phần Luật SA-MP: Đánh giá riêng `english_ok` (nêu đúng tên tiếng Anh hoặc chấp nhận lỗi chính tả nhỏ không đổi nghĩa) "
+    "và `definition_ok` (giải thích đúng bản chất luật theo sổ tay GTA-AE). Nếu thí sinh bỏ trống hoặc không trả lời câu đó -> cả 2 đều false.\n"
+    "- Phần Tình huống SA-MP: Chỉ liệt kê các mã luật trong `matched_codes` nếu thí sinh thực sự chỉ ra đúng mã luật đó trong bài làm cho tình huống tương ứng (có thể chấp nhận viết tên tiếng Anh đúng của mã đó).\n"
+    "- Phần Nghiệp vụ STAFF: Cho `score_ratio` trong khoảng 0.0 đến 1.0 (0.0 = bỏ trống/sai hẳn; 0.25 = sơ sài; 0.5 = đúng một nửa; 0.75 = khá đầy đủ nhưng thiếu ý gài bẫy; 1.0 = đầy đủ, sắc bén, phát hiện đúng bẫy). "
+    "TUYỆT ĐỐI KHÔNG yêu cầu thí sinh trích mã Luật S01..S33 hay CP trong nhận xét.\n"
+    "- Giữ mỗi `note` thật ngắn gọn (1 câu tiếng Việt ≤ 120 ký tự)."
+)
+
+
+class ExamManager:
+    """Coordinates private exam threads, anti-cheat answer snapshots, AI gen/grading, and #log-ai."""
+
+    def __init__(self, bot: "DiscordGeminiBot") -> None:
+        self.bot = bot
+        self._active_by_user: dict[int, ExamSession] = {}
+        self._active_by_thread: dict[int, ExamSession] = {}
+
+    @property
+    def active_threads(self) -> set[int]:
+        return set(self._active_by_thread.keys())
+
+    def get_user_session(self, user_id: int) -> ExamSession | None:
+        return self._active_by_user.get(user_id)
+
+    def record_thread_message(self, message: discord.Message) -> bool:
+        """Capture candidate answers in real time inside active exam threads (anti-edit snapshot).
+
+        Returns True if the message belongs to an active exam thread (so AI chat won't reply).
+        """
+        session = self._active_by_thread.get(message.channel.id)
+        if session is None:
+            return False
+        if (
+            session.accepting_answers
+            and message.author.id == session.user_id
+            and session.current_stage in session.stage_answers
+        ):
+            content = (message.content or "").strip()
+            if content:
+                session.stage_answers[session.current_stage].append(content)
+        return True
+
+    def _cleanup_session(self, session: ExamSession) -> None:
+        self._active_by_user.pop(session.user_id, None)
+        self._active_by_thread.pop(session.thread_id, None)
+
+    async def start_exam(
+        self,
+        interaction: discord.Interaction,
+        config: ExamModeConfig,
+    ) -> None:
+        """Validate role & concurrency, create a Private Thread ticket, and start the exam flow."""
+        is_mgr = self.bot.is_api_manager(interaction.user)
+        if not can_access_exam_mode(interaction.user, config.required_roles, is_manager=is_mgr):
+            req_text = " / ".join(r.title() for r in config.required_roles)
+            await interaction.response.send_message(
+                f"Bạn cần có Role **{req_text}** để tham gia chế độ **{config.display_name}**.",
+                ephemeral=True,
+            )
+            return
+
+        existing = self._active_by_user.get(interaction.user.id)
+        if existing is not None:
+            await interaction.response.send_message(
+                f"Bạn đang có phòng thi mở tại <#{existing.thread_id}>. "
+                "Hãy hoàn thành hoặc bấm **Hủy bài thi** trong phòng đó trước khi mở phòng mới.",
+                ephemeral=True,
+            )
+            return
+
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "Chỉ có thể mở phòng thi từ một kênh văn bản trong server.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        # Resolve character name if known from STAFF roster
+        char_name = self.bot.event_store.get_user_character(interaction.user.id)
+        display_label = char_name or interaction.user.display_name
+        safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", display_label).strip("-")[:24] or str(interaction.user.id)
+        thread_name = f"thi-{config.mode_key}-{safe_slug}"[:90]
+
+        try:
+            thread = await channel.create_thread(
+                name=thread_name,
+                type=discord.ChannelType.private_thread,
+                auto_archive_duration=60,
+                invitable=False,
+                reason=f"Phòng thi thử {config.display_name} cho {display_label}",
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            try:
+                thread = await channel.create_thread(
+                    name=thread_name,
+                    type=discord.ChannelType.public_thread,
+                    auto_archive_duration=60,
+                    reason=f"Phòng thi thử {config.display_name} cho {display_label}",
+                )
+            except Exception:
+                logger.exception("Failed to create exam thread")
+                await interaction.followup.send(
+                    "Bot không đủ quyền tạo Thread phòng thi tại kênh này. Hãy kiểm tra quyền **Create Private Threads / Send Messages in Threads**.",
+                    ephemeral=True,
+                )
+                return
+
+        try:
+            await thread.add_user(interaction.user)
+        except discord.HTTPException:
+            pass
+
+        asked_rules = sample_rules(config.num_rules)
+        scenario_sets = sample_scenario_rule_sets(config.scenario_error_counts)
+
+        session = ExamSession(
+            session_id=uuid.uuid4().hex[:8],
+            user_id=interaction.user.id,
+            user_display=display_label,
+            thread_id=thread.id,
+            config=config,
+            asked_rules=asked_rules,
+            scenario_rule_sets=scenario_sets,
+            include_reserve_staff=not config.staff_is_optional_reserve,
+        )
+        self._active_by_user[interaction.user.id] = session
+        self._active_by_thread[thread.id] = session
+
+        await interaction.followup.send(
+            f"Đã mở phòng thi **{config.display_name}** cho bạn tại {thread.mention}!",
+            ephemeral=True,
+        )
+
+        session.task = asyncio.create_task(self._run_exam_flow(thread, session))
+
+    async def _generate_exam_content(self, session: ExamSession) -> GeneratedExamContent:
+        """Generate all Part 2 scenarios + Part 3 STAFF tasks in ONE single Gemini JSON call."""
+        cfg = session.config
+        needs_scenarios = bool(session.scenario_rule_sets)
+        needs_staff = cfg.staff_command_count > 0 or bool(cfg.staff_cases)
+        if not needs_scenarios and not needs_staff:
+            return GeneratedExamContent()
+
+        prompt_lines = [
+            f"Hãy tạo đề thi cho chế độ: {cfg.display_name} (mức độ tình huống: {cfg.scenario_complexity}).",
+            "Trả về ĐÚNG 1 đối tượng JSON với cấu trúc:",
+            "{",
+            '  "scenarios": [{"index": 1, "text": "đoạn văn tình huống dùng A, B, C... KHÔNG viết mã luật", "expected_codes": ["DM", "MG"]}],',
+            '  "staff_commands": [{"index": 1, "question": "câu hỏi lệnh game", "answer_key": "đáp án chuẩn ngắn gọn"}],',
+            '  "staff_cases": [{"case_index": 1, "story": "tình huống nghiệp vụ STAFF thực tế (80-140 từ, có yếu tố gây nhiễu, KHÔNG dùng Luật S01..S33 hay CP)", "questions": [{"label": "a", "question": "...", "rubric": "ý cần đạt"}]}]',
+            "}",
+            "",
+        ]
+
+        if needs_scenarios:
+            prompt_lines.append("=== YÊU CẦU PHẦN 2: TÌNH HUỐNG LUẬT SA-MP ===")
+            complexity_hint = {
+                "complex": "Viết đoạn văn DÀI, ngữ cảnh lộn xộn nhiều nhân vật A/B/C/D/E để kiểm tra kỹ năng đọc hiểu nhanh.",
+                "tiered": "Tình huống 1 ở mức vừa; Tình huống 2 dài, phức tạp và dày lỗi vi phạm.",
+            }.get(cfg.scenario_complexity, "Viết mạch lạc, tự nhiên bằng tiếng Việt.")
+            prompt_lines.append(complexity_hint)
+            for idx, rule_list in enumerate(session.scenario_rule_sets, start=1):
+                codes_desc = "; ".join(
+                    f"{r.code} ({r.english}: {r.definition})" for r in rule_list
+                )
+                prompt_lines.append(
+                    f"- Tình huống {idx}: BẮT BUỘC chứa ĐÚNG {len(rule_list)} lỗi vi phạm sau (giữ nguyên expected_codes): {codes_desc}"
+                )
+        else:
+            prompt_lines.append("Để `scenarios`: []")
+
+        if needs_staff:
+            prompt_lines.append("\n=== YÊU CẦU PHẦN 3: NGHIỆP VỤ STAFF ===")
+            prompt_lines.append(
+                f"- Tạo {cfg.staff_command_count} câu hỏi về lệnh game / kiến thức vận dụng SA-MP GTA-AE."
+            )
+            for c_idx, case_spec in enumerate(cfg.staff_cases, start=1):
+                subs_desc = ", ".join(
+                    f"ý {q.label}) ({q.points}đ - {q.difficulty})" for q in case_spec.sub_questions
+                )
+                prompt_lines.append(
+                    f"- Tình huống STAFF #{c_idx} ({case_spec.title}): gồm các câu hỏi {subs_desc}. "
+                    "TUYỆT ĐỐI KHÔNG dùng mã nội quy S01..S33 hay xử phạt CP/BKD."
+                )
+        else:
+            prompt_lines.append("Để `staff_commands`: [] và `staff_cases`: []")
+
+        raw = await self.bot.ai_service.generate_stateless(
+            "\n".join(prompt_lines),
+            system_instruction=EXAM_GEN_SYSTEM_INSTRUCTION,
+            include_knowledge=False,
+            include_skills=False,
+        )
+        parsed = extract_json_object(raw)
+
+        scenarios = list(parsed.get("scenarios") or [])
+        # Enforce exact expected_codes from our Python-sampled ground truth
+        for idx, rule_list in enumerate(session.scenario_rule_sets):
+            expected = [r.code for r in rule_list]
+            if idx < len(scenarios) and isinstance(scenarios[idx], dict):
+                scenarios[idx]["index"] = idx + 1
+                scenarios[idx]["expected_codes"] = expected
+
+        return GeneratedExamContent(
+            scenarios=scenarios,
+            staff_commands=list(parsed.get("staff_commands") or []),
+            staff_cases=list(parsed.get("staff_cases") or []),
+        )
+
+    async def _grade_exam(self, session: ExamSession) -> ComputedExamScore:
+        """Grade the entire exam in ONE Gemini JSON call, then compute exact scores in Python."""
+        cfg = session.config
+        gen = session.generated_content or GeneratedExamContent()
+        include_staff = session.include_reserve_staff and (
+            cfg.staff_command_count > 0 or bool(cfg.staff_cases)
+        )
+
+        rules_answer = "\n".join(session.stage_answers["rules"]).strip() or "(Thí sinh không trả lời)"
+        scenarios_answer = "\n".join(session.stage_answers["scenarios"]).strip() or "(Thí sinh không trả lời)"
+        staff_answer = "\n".join(session.stage_answers["staff"]).strip() or "(Thí sinh không trả lời)"
+
+        prompt_parts = [
+            f"Hãy chấm bài thi chế độ: {cfg.display_name}.",
+            "Trả về ĐÚNG 1 JSON theo schema:",
+            "{",
+            '  "rules": [{"code": "CR", "english_ok": true, "definition_ok": false, "note": "nhận xét ngắn"}],',
+            '  "scenarios": [{"index": 1, "matched_codes": ["DM"], "note": "nhận xét ngắn"}],',
+            '  "staff_commands": [{"index": 1, "score_ratio": 1.0, "note": "nhận xét ngắn"}],',
+            '  "staff_cases": [{"case_index": 1, "sub_scores": [{"label": "a", "score_ratio": 0.75, "note": "nhận xét ngắn"}]}],',
+            '  "overall_comment": "nhận xét tổng quát 1-2 câu về điểm mạnh và điểm cần cải thiện"',
+            "}",
+            "",
+        ]
+
+        if session.asked_rules:
+            prompt_parts.append("=== PHẦN 1: ĐÁP ÁN CHUẨN LUẬT SA-MP ===")
+            for r in session.asked_rules:
+                prompt_parts.append(f"- {r.code} | Tiếng Anh: {r.english} | Định nghĩa: {r.definition}")
+            prompt_parts.append(f"BÀI LÀM PHẦN 1 CỦA THÍ SINH:\n{rules_answer}\n")
+
+        if session.scenario_rule_sets:
+            prompt_parts.append("=== PHẦN 2: ĐỀ & ĐÁP ÁN TÌNH HUỐNG SA-MP ===")
+            for idx, rule_list in enumerate(session.scenario_rule_sets, start=1):
+                sc_text = (
+                    gen.scenarios[idx - 1].get("text", "")
+                    if idx - 1 < len(gen.scenarios)
+                    else ""
+                )
+                codes = [r.code for r in rule_list]
+                prompt_parts.append(f"- Tình huống {idx}: {sc_text}\n  Đáp án bắt buộc: {codes}")
+            prompt_parts.append(f"BÀI LÀM PHẦN 2 CỦA THÍ SINH:\n{scenarios_answer}\n")
+
+        if include_staff:
+            prompt_parts.append("=== PHẦN 3: ĐỀ & RUBRIC NGHIỆP VỤ STAFF ===")
+            for idx, cmd in enumerate(gen.staff_commands[: cfg.staff_command_count], start=1):
+                prompt_parts.append(
+                    f"- Câu lệnh {idx}: {cmd.get('question', '')} | Đáp án chuẩn: {cmd.get('answer_key', '')}"
+                )
+            for c_idx, case_data in enumerate(gen.staff_cases[: len(cfg.staff_cases)], start=1):
+                prompt_parts.append(f"- Tình huống STAFF #{c_idx}: {case_data.get('story', '')}")
+                for q in case_data.get("questions") or []:
+                    prompt_parts.append(
+                        f"  + Ý {q.get('label', '')}): {q.get('question', '')} | Yêu cầu đạt: {q.get('rubric', '')}"
+                    )
+            prompt_parts.append(f"BÀI LÀM PHẦN 3 CỦA THÍ SINH:\n{staff_answer}\n")
+
+        raw = await self.bot.ai_service.generate_stateless(
+            "\n".join(prompt_parts),
+            system_instruction=EXAM_GRADE_SYSTEM_INSTRUCTION,
+            include_knowledge=False,
+            include_skills=False,
+        )
+        rubric = extract_json_object(raw)
+        expected_codes = [[r.code for r in rlist] for rlist in session.scenario_rule_sets]
+        return compute_exam_score(
+            cfg,
+            session.asked_rules,
+            expected_codes,
+            rubric,
+            include_staff=include_staff,
+        )
+
+    async def _wait_for_stage(
+        self,
+        thread: discord.Thread,
+        session: ExamSession,
+        duration_seconds: int,
+    ) -> None:
+        """Wait until candidate submits early, cancels, or the countdown expires."""
+        session.step_done_event.clear()
+        warn_before = 30 if duration_seconds >= 90 else 0
+
+        if warn_before > 0:
+            try:
+                await asyncio.wait_for(
+                    session.step_done_event.wait(),
+                    timeout=duration_seconds - warn_before,
+                )
+                return
+            except asyncio.TimeoutError:
+                if session.cancelled:
+                    return
+                try:
+                    await thread.send("Còn **30 giây** nữa là hết giờ phần này, hãy gửi nốt câu trả lời!")
+                except discord.HTTPException:
+                    pass
+                try:
+                    await asyncio.wait_for(session.step_done_event.wait(), timeout=warn_before)
+                except asyncio.TimeoutError:
+                    pass
+        else:
+            try:
+                await asyncio.wait_for(session.step_done_event.wait(), timeout=max(5, duration_seconds))
+            except asyncio.TimeoutError:
+                pass
+
+    async def _run_exam_flow(self, thread: discord.Thread, session: ExamSession) -> None:
+        """Main lifecycle coroutine for one exam ticket."""
+        cfg = session.config
+        gen_task: asyncio.Task[GeneratedExamContent] | None = None
+
+        try:
+            # Start pre-generating Part 2 + Part 3 in background immediately so there's 0 wait!
+            if session.scenario_rule_sets or cfg.staff_command_count > 0 or cfg.staff_cases:
+                gen_task = asyncio.create_task(self._generate_exam_content(session))
+
+            intro = (
+                f"## PHÒNG THI: {cfg.display_name.upper()}\n"
+                f"> **Thí sinh:** <@{session.user_id}> (`{session.user_display}`) · **Mã phòng:** `{session.session_id}`\n"
+                "Hãy gõ câu trả lời trực tiếp tại phòng này. "
+                "Hết giờ bot sẽ tự động chốt đáp án ngay lập tức (chỉnh sửa tin nhắn sau khi hết giờ sẽ không được tính)."
+            )
+            await thread.send(intro)
+
+            # ================= PART 1: SA-MP RULES =================
+            if session.asked_rules:
+                session.current_stage = "rules"
+                session.accepting_answers = True
+                end_unix = int(time.time()) + cfg.rule_seconds
+                codes_line = "  ·  ".join(f"**`{r.code}`**" for r in session.asked_rules)
+                part1_embed = discord.Embed(
+                    title=f"PHẦN 1: LUẬT SA-MP ({len(session.asked_rules)} CÂU — {cfg.max_rule_points:g} ĐIỂM)",
+                    description=(
+                        f"Nêu **Tên tiếng Anh** và **Định nghĩa** của các luật sau:\n\n"
+                        f"{codes_line}\n\n"
+                        f"• Thời gian: **{cfg.rule_seconds} giây** (hết giờ <t:{end_unix}:R>)\n"
+                        "• Thang điểm: Đủ cả 2 ý = **`+0.25đ`** · Thiếu/sai 1 trong 2 = **`+0.15đ`** · Sai cả 2 = **`0đ`**"
+                    ),
+                    color=discord.Color.blue(),
+                )
+                step_view = ExamStepView(self, session, label="Nộp Phần 1 / Tiếp tục")
+                msg_p1 = await thread.send(embed=part1_embed, view=step_view)
+                await self._wait_for_stage(thread, session, cfg.rule_seconds)
+                session.accepting_answers = False
+                step_view.disable_all()
+                try:
+                    await msg_p1.edit(view=step_view)
+                except discord.HTTPException:
+                    pass
+                if session.cancelled:
+                    await self._handle_cancelled(thread, session)
+                    return
+                await thread.send(
+                    f"Đã chốt bài làm **Phần 1** (`{len(session.stage_answers['rules'])}` tin nhắn đã ghi nhận)."
+                )
+
+            # Wait for pre-generated Part 2/3 content if needed
+            if gen_task is not None:
+                if not gen_task.done():
+                    await thread.send("Đang chuẩn bị đề tình huống, vui lòng chờ vài giây...")
+                try:
+                    session.generated_content = await gen_task
+                except Exception:
+                    logger.exception("Failed to generate exam scenarios/staff content")
+                    await thread.send(
+                        "Xin lỗi, AI tạm thời gặp lỗi khi tạo đề tình huống. Bot sẽ chấm các phần bạn đã làm!"
+                    )
+                    session.generated_content = GeneratedExamContent()
+
+            gen = session.generated_content or GeneratedExamContent()
+
+            # ================= PART 2: SA-MP SCENARIOS =================
+            if session.scenario_rule_sets and gen.scenarios:
+                session.current_stage = "scenarios"
+                session.accepting_answers = True
+                end_unix = int(time.time()) + cfg.scenario_seconds
+                total_errors = sum(cfg.scenario_error_counts)
+
+                sc_blocks: list[str] = []
+                for idx, sc in enumerate(gen.scenarios, start=1):
+                    err_cnt = (
+                        cfg.scenario_error_counts[idx - 1]
+                        if idx - 1 < len(cfg.scenario_error_counts)
+                        else len(sc.get("expected_codes") or [])
+                    )
+                    sc_blocks.append(
+                        f"**Tình huống {idx}** *(gồm `{err_cnt}` lỗi vi phạm)*:\n{sc.get('text', '').strip()}"
+                    )
+
+                header = (
+                    f"### PHẦN 2: TÌNH HUỐNG LUẬT SA-MP ({total_errors} LỖI — {cfg.max_scenario_points:g} ĐIỂM)\n"
+                    f"Chỉ rõ từng nhân vật và mã luật vi phạm (mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
+                    f"• Thời gian: **{cfg.scenario_seconds} giây** (hết giờ <t:{end_unix}:R>)\n\n"
+                    + "\n\n".join(sc_blocks)
+                )
+                step_view_p2 = ExamStepView(self, session, label="Nộp Phần 2 / Tiếp tục")
+                chunks_p2 = split_message(header)
+                for chunk in chunks_p2[:-1]:
+                    await thread.send(chunk)
+                msg_p2 = await thread.send(chunks_p2[-1], view=step_view_p2)
+
+                await self._wait_for_stage(thread, session, cfg.scenario_seconds)
+                session.accepting_answers = False
+                step_view_p2.disable_all()
+                try:
+                    await msg_p2.edit(view=step_view_p2)
+                except discord.HTTPException:
+                    pass
+                if session.cancelled:
+                    await self._handle_cancelled(thread, session)
+                    return
+                await thread.send(
+                    f"Đã chốt bài làm **Phần 2** (`{len(session.stage_answers['scenarios'])}` tin nhắn đã ghi nhận)."
+                )
+
+            # ================= OPTIONAL RESERVE PROMPT FOR M.D =================
+            has_staff_part = (
+                (cfg.staff_command_count > 0 and gen.staff_commands)
+                or (bool(cfg.staff_cases) and bool(gen.staff_cases))
+            )
+            if has_staff_part and cfg.staff_is_optional_reserve:
+                choice_view = MdReserveChoiceView(session)
+                choice_msg = await thread.send(
+                    "### PHẦN 3 DỰ PHÒNG (M.D — +5 ĐIỂM CẠNH TRANH)\n"
+                    "Bạn đã hoàn thành 2 phần chính (thang **10 điểm**). "
+                    "Bạn có muốn làm thêm **Phần 3 Dự phòng** (1 câu lệnh + 1 tình huống STAFF 4 ý) không?",
+                    view=choice_view,
+                )
+                await choice_view.wait()
+                choice_view.disable_all()
+                try:
+                    await choice_msg.edit(view=choice_view)
+                except discord.HTTPException:
+                    pass
+                if session.cancelled:
+                    await self._handle_cancelled(thread, session)
+                    return
+
+            # ================= PART 3: STAFF OPERATIONS =================
+            if has_staff_part and session.include_reserve_staff:
+                session.current_stage = "staff"
+                session.accepting_answers = True
+                end_unix = int(time.time()) + cfg.staff_seconds
+
+                p3_lines = [
+                    f"### PHẦN 3: NGHIỆP VỤ STAFF ({cfg.max_staff_points:g} ĐIỂM)",
+                    f"• Thời gian: **{cfg.staff_seconds} giây** (hết giờ <t:{end_unix}:R>)",
+                    "• Lưu ý: Đọc kỹ các câu gài bẫy, trả lời đầy đủ trình tự xử lý thực tế.",
+                    "",
+                ]
+                if gen.staff_commands:
+                    p3_lines.append("**A. Câu hỏi lệnh / kiến thức game:**")
+                    for idx, cmd in enumerate(gen.staff_commands[: cfg.staff_command_count], start=1):
+                        p3_lines.append(
+                            f"{idx}. {cmd.get('question', '')} *({cfg.points_per_staff_command:g}đ)*"
+                        )
+                    p3_lines.append("")
+
+                if gen.staff_cases:
+                    p3_lines.append("**B. Tình huống nghiệp vụ STAFF:**")
+                    for c_idx, c_data in enumerate(gen.staff_cases[: len(cfg.staff_cases)], start=1):
+                        spec = cfg.staff_cases[c_idx - 1]
+                        p3_lines.append(f"**{spec.title}:**\n{c_data.get('story', '').strip()}")
+                        q_list = c_data.get("questions") or []
+                        for q_idx, sub_spec in enumerate(spec.sub_questions):
+                            q_text = (
+                                q_list[q_idx].get("question", "")
+                                if q_idx < len(q_list) and isinstance(q_list[q_idx], dict)
+                                else ""
+                            )
+                            p3_lines.append(f"- **{sub_spec.label})** {q_text} *({sub_spec.points:g}đ)*")
+                        p3_lines.append("")
+
+                step_view_p3 = ExamStepView(self, session, label="Nộp bài & Chấm điểm")
+                chunks_p3 = split_message("\n".join(p3_lines))
+                for chunk in chunks_p3[:-1]:
+                    await thread.send(chunk)
+                msg_p3 = await thread.send(chunks_p3[-1], view=step_view_p3)
+
+                await self._wait_for_stage(thread, session, cfg.staff_seconds)
+                session.accepting_answers = False
+                step_view_p3.disable_all()
+                try:
+                    await msg_p3.edit(view=step_view_p3)
+                except discord.HTTPException:
+                    pass
+                if session.cancelled:
+                    await self._handle_cancelled(thread, session)
+                    return
+
+            # ================= DONE: GRADE & REPORT =================
+            session.current_stage = "done"
+            session.accepting_answers = False
+            await thread.send("**DONE!** Đã khóa bài làm. Bot đang quét lại và chấm điểm chi tiết...")
+
+            try:
+                score = await self._grade_exam(session)
+            except Exception:
+                logger.exception("Exam grading failed for session %s", session.session_id)
+                await thread.send(
+                    "Xin lỗi, gặp lỗi khi chấm bài tự động lúc này. Bài làm của bạn vẫn được giữ nguyên trong phòng này để Quản lí xem trực tiếp."
+                )
+                return
+
+            await self._post_exam_result(thread, session, score)
+            await self._log_exam_result(session, score)
+
+            try:
+                await thread.edit(locked=True)
+            except discord.HTTPException:
+                pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Unhandled error in exam flow %s", session.session_id)
+            try:
+                await thread.send("Phòng thi gặp sự cố ngoài ý muốn và đã dừng lại.")
+            except discord.HTTPException:
+                pass
+        finally:
+            if gen_task is not None and not gen_task.done():
+                gen_task.cancel()
+            self._cleanup_session(session)
+
+    async def _handle_cancelled(self, thread: discord.Thread, session: ExamSession) -> None:
+        session.accepting_answers = False
+        session.current_stage = "done"
+        try:
+            await thread.send("Bài thi đã được hủy. Phòng thi sẽ bị khóa lại.")
+            await thread.edit(locked=True, archived=True)
+        except discord.HTTPException:
+            pass
+
+    async def _post_exam_result(
+        self,
+        thread: discord.Thread,
+        session: ExamSession,
+        score: ComputedExamScore,
+    ) -> None:
+        cfg = session.config
+        ratio = score.total_score / score.total_max if score.total_max > 0 else 0.0
+        color = (
+            discord.Color.green()
+            if ratio >= 0.8
+            else discord.Color.gold()
+            if ratio >= 0.5
+            else discord.Color.red()
+        )
+        summary_embed = discord.Embed(
+            title=f"KẾT QUẢ {cfg.display_name.upper()}",
+            description=(
+                f"**Thí sinh:** <@{session.user_id}> (`{session.user_display}`)\n"
+                f"**Tổng điểm:** **`{score.total_score:g} / {score.total_max:g}`** ({round(ratio * 100)}%)"
+            ),
+            color=color,
+            timestamp=datetime.now(timezone.utc),
+        )
+        if score.rule_max > 0:
+            summary_embed.add_field(
+                name="Phần 1: Luật SA-MP",
+                value=f"**`{score.rule_score:g} / {score.rule_max:g}`**",
+                inline=True,
+            )
+        if score.scenario_max > 0:
+            summary_embed.add_field(
+                name="Phần 2: Tình huống SA-MP",
+                value=f"**`{score.scenario_score:g} / {score.scenario_max:g}`**",
+                inline=True,
+            )
+        if score.staff_max > 0:
+            summary_embed.add_field(
+                name="Phần 3: Nghiệp vụ STAFF",
+                value=f"**`{score.staff_score:g} / {score.staff_max:g}`**",
+                inline=True,
+            )
+        if score.overall_comment:
+            summary_embed.add_field(
+                name="Nhận xét tổng quát",
+                value=score.overall_comment,
+                inline=False,
+            )
+        await thread.send(embed=summary_embed)
+
+        # Detailed breakdown
+        detail_lines: list[str] = ["### CHI TIẾT CHẤM ĐIỂM"]
+        if score.rule_details:
+            detail_lines.append("**Phần 1 — Luật SA-MP:**")
+            for item in score.rule_details:
+                tag = "✅" if item["points"] >= 0.25 else ("⚠️" if item["points"] > 0 else "❌")
+                note = f" — {item['note']}" if item["note"] else ""
+                detail_lines.append(
+                    f"{tag} `{item['code']}` ({item['english']}): **`+{item['points']:g}đ`**{note}"
+                )
+        if score.scenario_details:
+            detail_lines.append("\n**Phần 2 — Tình huống SA-MP:**")
+            for sc in score.scenario_details:
+                matched_str = ", ".join(sc["matched"]) if sc["matched"] else "Không có"
+                missing_str = ", ".join(sc["missing"]) if sc["missing"] else "Không thiếu"
+                note = f" — {sc['note']}" if sc["note"] else ""
+                detail_lines.append(
+                    f"• **TH {sc['index']}** (**`{sc['points']:g}/{sc['max_points']:g}đ`**): "
+                    f"Đúng `{matched_str}` · Thiếu `{missing_str}`{note}"
+                )
+        if score.staff_details:
+            detail_lines.append("\n**Phần 3 — Nghiệp vụ STAFF:**")
+            for st in score.staff_details:
+                note = f" — {st['note']}" if st["note"] else ""
+                detail_lines.append(
+                    f"• **{st['label']}** (**`{st['points']:g}/{st['max_points']:g}đ`**){note}"
+                )
+
+        for chunk in split_message("\n".join(detail_lines)):
+            await thread.send(chunk)
+
+    async def _log_exam_result(
+        self,
+        session: ExamSession,
+        score: ComputedExamScore,
+    ) -> None:
+        """Send a concise 1-block exam result log into #log-ai (0 bytes on Cloud Gist)."""
+        log_channel_id = self.bot.config.event_log_channel_id
+        if log_channel_id is None:
+            return
+        channel = self.bot.get_channel(log_channel_id)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(log_channel_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                return
+        if not hasattr(channel, "send"):
+            return
+
+        parts_summary: list[str] = []
+        if score.rule_max > 0:
+            parts_summary.append(f"Luật `{score.rule_score:g}/{score.rule_max:g}`")
+        if score.scenario_max > 0:
+            parts_summary.append(f"TH `{score.scenario_score:g}/{score.scenario_max:g}`")
+        if score.staff_max > 0:
+            parts_summary.append(f"STAFF `{score.staff_score:g}/{score.staff_max:g}`")
+
+        now_str = datetime.now(VN_TZ).strftime("%d/%m/%Y %H:%M")
+        mode_label = session.config.display_name
+        if session.config.mode_key == "md" and session.include_reserve_staff:
+            mode_label += " (+Dự phòng)"
+        elif session.config.mode_key == "practice":
+            mode_label += (
+                f" ({session.config.num_rules} luật · {len(session.config.scenario_error_counts)} TH)"
+            )
+
+        log_text = (
+            f"📝 **KẾT QUẢ THI THỬ** · `{now_str}`\n"
+            f"> **ID / Tên:** `{session.user_id}` · <@{session.user_id}> (`{session.user_display}`)\n"
+            f"> **Chế độ:** `{mode_label}`\n"
+            f"> **Điểm:** **`{score.total_score:g} / {score.total_max:g}`** ({' · '.join(parts_summary)})"
+        )
+        try:
+            await channel.send(log_text)
+        except discord.HTTPException:
+            logger.warning("Failed to send exam result log to channel %s", log_channel_id)
+
+
+# ==================== DISCORD VIEWS & MODALS ====================
+
+
+class ExamPanelView(discord.ui.View):
+    """Persistent 4-button panel for starting SA-MP exams or Practice mode."""
+
+    def __init__(self, bot: "DiscordGeminiBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    @discord.ui.button(
+        label="Thi thử Support",
+        style=discord.ButtonStyle.primary,
+        custom_id="exam_panel:support",
+    )
+    async def btn_support(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(interaction, build_support_exam_config())
+
+    @discord.ui.button(
+        label="Thi thử Advisors",
+        style=discord.ButtonStyle.primary,
+        custom_id="exam_panel:advisors",
+    )
+    async def btn_advisors(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(interaction, build_advisors_exam_config())
+
+    @discord.ui.button(
+        label="Thi thử M.D",
+        style=discord.ButtonStyle.danger,
+        custom_id="exam_panel:md",
+    )
+    async def btn_md(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(interaction, build_md_exam_config())
+
+    @discord.ui.button(
+        label="Chế độ Luyện tập",
+        style=discord.ButtonStyle.success,
+        custom_id="exam_panel:practice",
+    )
+    async def btn_practice(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        view = PracticeChooserView(self.bot)
+        await interaction.response.send_message(
+            "**CHẾ ĐỘ LUYỆN TẬP LUẬT SA-MP**\n"
+            "Bạn muốn chọn chế độ luyện tập nào?\n"
+            f"-# Có thể tùy chỉnh tối đa **{MAX_PRACTICE_RULES} luật SA-MP**, **{MAX_PRACTICE_SCENARIOS} tình huống** và **{MAX_PRACTICE_ERRORS_PER_SCENARIO} lỗi vi phạm/tình huống**.",
+            view=view,
+            ephemeral=True,
+        )
+
+
+class PracticeCustomModal(discord.ui.Modal, title="Tùy chỉnh bài Luyện tập SA-MP"):
+    """Modal letting the user freely pick rules (0-37), scenarios (0-3), and errors/scenario (1-10)."""
+
+    rules_input = discord.ui.TextInput(
+        label=f"Số câu Luật SA-MP (0 - {MAX_PRACTICE_RULES})",
+        placeholder="VD: 5 (nhập 0 nếu chỉ muốn làm tình huống)",
+        default="5",
+        required=True,
+        max_length=2,
+    )
+    scenarios_input = discord.ui.TextInput(
+        label=f"Số câu Tình huống (0 - {MAX_PRACTICE_SCENARIOS})",
+        placeholder="VD: 1 (nhập 0 nếu chỉ muốn ôn luật)",
+        default="1",
+        required=True,
+        max_length=1,
+    )
+    errors_input = discord.ui.TextInput(
+        label=f"Số lỗi vi phạm mỗi tình huống (1 - {MAX_PRACTICE_ERRORS_PER_SCENARIO})",
+        placeholder="VD: 4 (bỏ qua nếu Số tình huống = 0)",
+        default="4",
+        required=True,
+        max_length=2,
+    )
+
+    def __init__(self, bot: "DiscordGeminiBot") -> None:
+        super().__init__()
+        self.bot = bot
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            num_rules = int(self.rules_input.value.strip())
+            num_scenarios = int(self.scenarios_input.value.strip())
+            errors_per = int(self.errors_input.value.strip()) if num_scenarios > 0 else 1
+            cfg = build_practice_exam_config(num_rules, num_scenarios, errors_per)
+        except ValueError as exc:
+            await interaction.response.send_message(f"Thông số chưa hợp lệ: {exc}", ephemeral=True)
+            return
+
+        await self.bot.exam_manager.start_exam(interaction, cfg)
+
+
+class PracticeChooserView(discord.ui.View):
+    """Ephemeral chooser shown when clicking 'Chế độ Luyện tập'."""
+
+    def __init__(self, bot: "DiscordGeminiBot") -> None:
+        super().__init__(timeout=180)
+        self.bot = bot
+
+    @discord.ui.button(label="Ôn nhanh (5 luật + 1 TH / 4 lỗi)", style=discord.ButtonStyle.primary)
+    async def preset_quick(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(
+            interaction, build_practice_exam_config(5, 1, 4)
+        )
+
+    @discord.ui.button(label="Ôn chuẩn (10 luật + 2 TH / 5 lỗi)", style=discord.ButtonStyle.primary)
+    async def preset_standard(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(
+            interaction, build_practice_exam_config(10, 2, 5)
+        )
+
+    @discord.ui.button(label="Chỉ ôn Luật (10 câu)", style=discord.ButtonStyle.secondary)
+    async def preset_rules_only(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(
+            interaction, build_practice_exam_config(10, 0, 1)
+        )
+
+    @discord.ui.button(label="Tùy chỉnh số câu (Max 37 luật / 3 TH)", style=discord.ButtonStyle.success)
+    async def custom_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await interaction.response.send_modal(PracticeCustomModal(self.bot))
+
+
+class ExamStepView(discord.ui.View):
+    """Controls under each exam part: submit early or cancel exam."""
+
+    def __init__(self, manager: ExamManager, session: ExamSession, *, label: str) -> None:
+        super().__init__(timeout=None)
+        self.manager = manager
+        self.session = session
+        self.submit_btn.label = label
+
+    def disable_all(self) -> None:
+        for item in self.children:
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True
+
+    @discord.ui.button(label="Nộp phần này / Tiếp tục", style=discord.ButtonStyle.success)
+    async def submit_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        if interaction.user.id != self.session.user_id:
+            await interaction.response.send_message(
+                "Chỉ thí sinh của phòng thi này mới có thể thao tác.", ephemeral=True
+            )
+            return
+        self.session.step_done_event.set()
+        await interaction.response.send_message("Đã ghi nhận nộp phần này!", ephemeral=True)
+
+    @discord.ui.button(label="Hủy bài thi", style=discord.ButtonStyle.danger)
+    async def cancel_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        if interaction.user.id != self.session.user_id and not self.manager.bot.is_api_manager(
+            interaction.user
+        ):
+            await interaction.response.send_message(
+                "Chỉ thí sinh hoặc Quản lí mới có thể hủy bài thi này.", ephemeral=True
+            )
+            return
+        self.session.cancelled = True
+        self.session.step_done_event.set()
+        await interaction.response.send_message("Đang hủy phòng thi...", ephemeral=True)
+
+
+class MdReserveChoiceView(discord.ui.View):
+    """Optional Part 3 (Reserve +5 pts) choice shown after M.D finishes Parts 1 & 2."""
+
+    def __init__(self, session: ExamSession) -> None:
+        super().__init__(timeout=60)
+        self.session = session
+
+    def disable_all(self) -> None:
+        for item in self.children:
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True
+
+    @discord.ui.button(label="Làm thêm Phần 3 Dự phòng (+5đ)", style=discord.ButtonStyle.primary)
+    async def take_reserve(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        if interaction.user.id != self.session.user_id:
+            await interaction.response.send_message(
+                "Chỉ thí sinh của phòng thi này mới có thể chọn.", ephemeral=True
+            )
+            return
+        self.session.include_reserve_staff = True
+        await interaction.response.send_message("Bắt đầu Phần 3 Dự phòng!", ephemeral=True)
+        self.stop()
+
+    @discord.ui.button(label="Chấm điểm ngay (Thang 10đ)", style=discord.ButtonStyle.success)
+    async def grade_now(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        if interaction.user.id != self.session.user_id:
+            await interaction.response.send_message(
+                "Chỉ thí sinh của phòng thi này mới có thể chọn.", ephemeral=True
+            )
+            return
+        self.session.include_reserve_staff = False
+        await interaction.response.send_message("Đang chuyển sang chấm điểm thang 10!", ephemeral=True)
+        self.stop()
