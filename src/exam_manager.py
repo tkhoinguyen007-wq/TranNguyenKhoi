@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -73,6 +74,30 @@ def can_access_exam_mode(
         if any(req_low in name for name in user_role_names):
             return True
     return False
+
+
+def slugify_channel_part(text: str, *, fallback: str = "user", max_len: int = 40) -> str:
+    """Convert a Vietnamese/Unicode display name into a clean Discord channel name segment."""
+    replaced = text.replace("đ", "d").replace("Đ", "d")
+    normalized = unicodedata.normalize("NFKD", replaced)
+    ascii_only = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", ascii_only).strip("-").lower()
+    return (slug[:max_len].strip("-") or fallback)
+
+
+def format_exam_room_name(creator_name: str, mode_key: str, *, fallback_id: int = 0) -> str:
+    """Format private exam room name as `#(ten-nguoi-tao)-(che-do)`."""
+    mode_slug_map = {
+        "support": "support",
+        "md": "md",
+        "advisors": "advisors",
+        "practice": "luyen-tap",
+    }
+    creator_slug = slugify_channel_part(
+        creator_name, fallback=str(fallback_id or "user"), max_len=45
+    )
+    mode_slug = mode_slug_map.get(mode_key, slugify_channel_part(mode_key, fallback="thi"))
+    return f"{creator_slug}-{mode_slug}"[:90]
 
 
 def format_exam_panel_text() -> str:
@@ -276,67 +301,81 @@ class ExamManager:
 
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        # Resolve character name if known from STAFF roster
-        char_name = self.bot.event_store.get_user_character(interaction.user.id)
-        display_label = char_name or interaction.user.display_name
-        safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", display_label).strip("-").lower()[:24] or str(interaction.user.id)
-        room_name = f"thi-{config.mode_key}-{safe_slug}"[:90]
-
-        exam_channel: discord.TextChannel | discord.Thread | None = None
-        overwrites = build_ticket_overwrites(guild, interaction.user)
         try:
-            exam_channel = await guild.create_text_channel(
-                name=room_name,
-                category=channel.category,
-                overwrites=overwrites,
-                topic=f"Phòng thi {config.display_name} của {display_label} (ID: {interaction.user.id})",
-                reason=f"Tạo phòng thi riêng {config.display_name} cho {display_label}",
+            # Resolve character name if known from STAFF roster
+            char_name = self.bot.event_store.get_user_character_name(interaction.user.id)
+            display_label = char_name or interaction.user.display_name
+            room_name = format_exam_room_name(
+                display_label, config.mode_key, fallback_id=interaction.user.id
             )
-        except (discord.Forbidden, discord.HTTPException):
-            logger.warning("Could not create private ticket text channel; falling back to private thread")
+
+            exam_channel: discord.TextChannel | discord.Thread | None = None
+            overwrites = build_ticket_overwrites(guild, interaction.user)
             try:
-                thread = await channel.create_thread(
+                exam_channel = await guild.create_text_channel(
                     name=room_name,
-                    type=discord.ChannelType.private_thread,
-                    auto_archive_duration=60,
-                    invitable=False,
-                    reason=f"Phòng thi thử {config.display_name} cho {display_label}",
+                    category=channel.category,
+                    overwrites=overwrites,
+                    topic=f"Phòng thi {config.display_name} của {display_label} (ID: {interaction.user.id})",
+                    reason=f"Tạo phòng thi riêng {config.display_name} cho {display_label}",
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                logger.warning(
+                    "Could not create private ticket text channel; falling back to private thread",
+                    exc_info=True,
                 )
                 try:
-                    await thread.add_user(interaction.user)
-                except discord.HTTPException:
-                    pass
-                exam_channel = thread
-            except Exception:
-                logger.exception("Failed to create private exam ticket channel or private thread")
+                    thread = await channel.create_thread(
+                        name=room_name,
+                        type=discord.ChannelType.private_thread,
+                        auto_archive_duration=60,
+                        invitable=False,
+                        reason=f"Phòng thi thử {config.display_name} cho {display_label}",
+                    )
+                    try:
+                        await thread.add_user(interaction.user)
+                    except discord.HTTPException:
+                        pass
+                    exam_channel = thread
+                except Exception:
+                    logger.exception("Failed to create private exam ticket channel or private thread")
+                    await interaction.followup.send(
+                        "Bot chưa đủ quyền tạo mục chat riêng. Hãy cấp quyền **Manage Channels** (hoặc **Create Private Threads**) cho bot rồi thử lại nhé.",
+                        ephemeral=True,
+                    )
+                    return
+
+            asked_rules = sample_rules(config.num_rules)
+            scenario_sets = sample_scenario_rule_sets(config.scenario_error_counts)
+
+            session = ExamSession(
+                session_id=uuid.uuid4().hex[:8],
+                user_id=interaction.user.id,
+                user_display=display_label,
+                thread_id=exam_channel.id,
+                config=config,
+                asked_rules=asked_rules,
+                scenario_rule_sets=scenario_sets,
+                include_reserve_staff=not config.staff_is_optional_reserve,
+            )
+            self._active_by_user[interaction.user.id] = session
+            self._active_by_thread[exam_channel.id] = session
+
+            await interaction.followup.send(
+                f"Đã mở mục chat riêng **{config.display_name}** (chỉ bạn và Quản lí trở lên thấy) tại {exam_channel.mention}!",
+                ephemeral=True,
+            )
+
+            session.task = asyncio.create_task(self._run_exam_flow(exam_channel, session))
+        except Exception:
+            logger.exception("Unexpected error while starting exam for user %s", interaction.user.id)
+            try:
                 await interaction.followup.send(
-                    "Bot chưa đủ quyền tạo mục chat riêng. Hãy cấp quyền **Manage Channels** (hoặc **Create Private Threads**) cho bot rồi thử lại nhé.",
+                    "Đã xảy ra lỗi khi mở phòng thi. Vui lòng thử bấm lại sau vài giây.",
                     ephemeral=True,
                 )
-                return
-
-        asked_rules = sample_rules(config.num_rules)
-        scenario_sets = sample_scenario_rule_sets(config.scenario_error_counts)
-
-        session = ExamSession(
-            session_id=uuid.uuid4().hex[:8],
-            user_id=interaction.user.id,
-            user_display=display_label,
-            thread_id=exam_channel.id,
-            config=config,
-            asked_rules=asked_rules,
-            scenario_rule_sets=scenario_sets,
-            include_reserve_staff=not config.staff_is_optional_reserve,
-        )
-        self._active_by_user[interaction.user.id] = session
-        self._active_by_thread[exam_channel.id] = session
-
-        await interaction.followup.send(
-            f"Đã mở mục chat riêng **{config.display_name}** (chỉ bạn và Quản lí trở lên thấy) tại {exam_channel.mention}!",
-            ephemeral=True,
-        )
-
-        session.task = asyncio.create_task(self._run_exam_flow(exam_channel, session))
+            except discord.HTTPException:
+                pass
 
     async def _generate_exam_content(self, session: ExamSession) -> GeneratedExamContent:
         """Generate all Part 2 scenarios + Part 3 STAFF tasks in ONE single Gemini JSON call."""

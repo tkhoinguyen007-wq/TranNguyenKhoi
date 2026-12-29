@@ -17,6 +17,7 @@ from src.exam_manager import (
     can_access_exam_mode,
     extract_json_object,
     format_exam_panel_text,
+    format_exam_room_name,
 )
 from src.samp_rules import (
     MAX_PRACTICE_ERRORS_PER_SCENARIO,
@@ -208,6 +209,12 @@ def test_role_gating_and_json_parser() -> None:
     assert overwrites[mgr_role].view_channel is True
     assert normal_role not in overwrites
 
+    # Verify #(ten-nguoi-tao)-(che-do) room name formatting
+    assert format_exam_room_name("Tran_Nguyen_Khoi", "support") == "tran-nguyen-khoi-support"
+    assert format_exam_room_name("[QTV] Khôi", "practice") == "qtv-khoi-luyen-tap"
+    assert format_exam_room_name("Nguyễn Văn A", "md") == "nguyen-van-a-md"
+    assert format_exam_room_name("Hatsune Miku", "advisors") == "hatsune-miku-advisors"
+
 
 @pytest.mark.asyncio
 async def test_exam_manager_anti_edit_snapshot_and_log_ai() -> None:
@@ -273,3 +280,73 @@ async def test_exam_manager_anti_edit_snapshot_and_log_ai() -> None:
     assert "Tran_Nguyen_Khoi" in logged
     assert "0.25 / 1" in logged
     assert "Luyện tập" in logged
+
+
+@pytest.mark.asyncio
+async def test_start_exam_creates_named_private_ticket_channel(tmp_path) -> None:
+    import discord
+    from unittest.mock import MagicMock, patch
+
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.1-flash-lite",
+        thinking_level="low",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        event_file=tmp_path / "events.json",
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+    await bot.event_store.set_user_character_name(555, "Tran_Nguyen_Khoi")
+
+    class FakeRole:
+        def __init__(self, name: str, *, default: bool = False) -> None:
+            self.name = name
+            self._default = default
+            self.permissions = SimpleNamespace(administrator=False, manage_guild=False)
+
+        def is_default(self) -> bool:
+            return self._default
+
+    class FakeUser:
+        def __init__(self) -> None:
+            self.id = 555
+            self.name = "_ngkhoi.9999"
+            self.display_name = "[QTV]Khoi"
+            self.roles = [FakeRole("Helper")]
+
+    created_channel = SimpleNamespace(id=888001, mention="<#888001>", send=AsyncMock())
+    everyone = FakeRole("@everyone", default=True)
+    mgr = FakeRole("Manager Department")
+    bot_me = FakeUser()
+    bot_me.id = 999
+    fake_guild = SimpleNamespace(
+        default_role=everyone,
+        roles=[everyone, mgr],
+        me=bot_me,
+        create_text_channel=AsyncMock(return_value=created_channel),
+    )
+    # Build a MagicMock passing isinstance(..., discord.TextChannel)
+    fake_parent_ch = MagicMock(spec=discord.TextChannel)
+    fake_parent_ch.category = SimpleNamespace(id=111)
+
+    interaction = SimpleNamespace(
+        user=FakeUser(),
+        channel=fake_parent_ch,
+        guild=fake_guild,
+        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    with patch.object(bot.exam_manager, "_run_exam_flow", new=AsyncMock()):
+        await bot.exam_manager.start_exam(interaction, build_support_exam_config())  # type: ignore[arg-type]
+
+    assert fake_guild.create_text_channel.await_count == 1
+    call_kwargs = fake_guild.create_text_channel.call_args.kwargs
+    assert call_kwargs["name"] == "tran-nguyen-khoi-support"
+    assert call_kwargs["overwrites"][everyone].view_channel is False
+    assert call_kwargs["overwrites"][mgr].view_channel is True
+    assert interaction.followup.send.await_count == 1
+    assert "<#888001>" in interaction.followup.send.call_args.args[0]

@@ -1603,26 +1603,33 @@ class DiscordGeminiBot(commands.Bot):
                 )
                 return
 
+            await interaction.response.defer(ephemeral=True)
             target_channel: Any = kenh
             if target_channel is None and self.config.exam_channel_id is not None:
                 target_channel = await _fetch_text_channel(self, self.config.exam_channel_id)
             if target_channel is None:
                 target_channel = interaction.channel
             if target_channel is None or not hasattr(target_channel, "send"):
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "Không tìm thấy kênh văn bản hợp lệ để gửi bảng thi thử.",
                     ephemeral=True,
                 )
                 return
 
-            await interaction.response.defer(ephemeral=True)
-            panel_text = format_exam_panel_text()
-            view = ExamPanelView(self)
-            await target_channel.send(content=panel_text, view=view)
-            await interaction.followup.send(
-                f"Đã gửi bảng **LUYỆN TẬP / MÔ PHỎNG BÀI THI** (4 nút) vào {target_channel.mention}!",
-                ephemeral=True,
-            )
+            try:
+                panel_text = format_exam_panel_text()
+                view = ExamPanelView(self)
+                await target_channel.send(content=panel_text, view=view)
+                await interaction.followup.send(
+                    f"Đã gửi bảng **LUYỆN TẬP / MÔ PHỎNG BÀI THI** (4 nút) vào {target_channel.mention}!",
+                    ephemeral=True,
+                )
+            except Exception:
+                logger.exception("Failed to post /thithu panel")
+                await interaction.followup.send(
+                    "Không gửi được bảng thi thử vào kênh đích (kiểm tra quyền gửi tin nhắn của bot).",
+                    ephemeral=True,
+                )
 
         @self.tree.command(name="thi", description="Đếm ngược thời gian theo giây")
         @app_commands.describe(thoi_gian="Thời gian đếm ngược tính theo giây (1 - 3600 giây)")
