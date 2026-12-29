@@ -529,3 +529,50 @@ async def test_run_exam_flow_sends_unified_embeds_end_to_end(tmp_path) -> None:
     assert any("PHẦN 2" in (t or "") for t in titles)
     assert any("KẾT QUẢ" in (t or "") for t in titles)
     assert not any("SỰ CỐ PHÒNG THI" in (t or "") for t in titles)
+
+
+@pytest.mark.asyncio
+async def test_finished_exam_rooms_auto_delete_after_1_hour() -> None:
+    from src.exam_manager import FINISHED_ROOM_TTL_SECONDS, extract_room_done_timestamp
+
+    now_ts = 1_800_000_000
+    expired_room = SimpleNamespace(
+        id=1,
+        topic=f"Phòng thi Luyện tập của Khoi (ID: 10) | DONE:{now_ts - FINISHED_ROOM_TTL_SECONDS - 10}",
+        delete=AsyncMock(),
+    )
+    fresh_done_room = SimpleNamespace(
+        id=2,
+        topic=f"Phòng thi Luyện tập của An (ID: 11) | DONE:{now_ts - 1200}",
+        delete=AsyncMock(),
+    )
+    in_progress_room = SimpleNamespace(
+        id=3,
+        topic="Phòng thi Thi thử Support của Binh (ID: 12)",
+        delete=AsyncMock(),
+    )
+    normal_channel = SimpleNamespace(
+        id=4,
+        topic="Kênh chat bình thường",
+        delete=AsyncMock(),
+    )
+
+    assert extract_room_done_timestamp(expired_room) == now_ts - FINISHED_ROOM_TTL_SECONDS - 10
+    assert extract_room_done_timestamp(in_progress_room) is None
+    assert extract_room_done_timestamp(normal_channel) is None
+
+    fake_bot = SimpleNamespace(
+        guilds=[
+            SimpleNamespace(
+                text_channels=[expired_room, fresh_done_room, in_progress_room, normal_channel]
+            )
+        ]
+    )
+    manager = ExamManager(fake_bot)  # type: ignore[arg-type]
+    deleted = await manager.sweep_expired_finished_rooms(now_unix=now_ts)
+
+    assert deleted == 1
+    assert expired_room.delete.await_count == 1
+    assert fresh_done_room.delete.await_count == 0
+    assert in_progress_room.delete.await_count == 0
+    assert normal_channel.delete.await_count == 0

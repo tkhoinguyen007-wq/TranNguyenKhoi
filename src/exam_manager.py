@@ -265,6 +265,9 @@ def _split_embed_text(text: str, max_length: int = 3800) -> list[str]:
 
 
 _ROOM_OWNER_RE = re.compile(r"\(ID:\s*(\d+)\)")
+_ROOM_DONE_RE = re.compile(r"\|\s*DONE:(\d+)")
+FINISHED_ROOM_TTL_SECONDS = 3600  # Auto-delete graded exam rooms after 1 hour
+ROOM_CLEANUP_INTERVAL_SECONDS = 300  # Sweep every 5 minutes (survives restarts)
 
 
 def resolve_exam_category(
@@ -318,6 +321,20 @@ def extract_room_owner_id(channel: Any) -> int | None:
         return None
 
 
+def extract_room_done_timestamp(channel: Any) -> int | None:
+    """Return Unix timestamp when grading completed for an exam room, or None if not finished."""
+    topic = getattr(channel, "topic", None) or ""
+    if not topic.startswith("Phòng thi"):
+        return None
+    match = _ROOM_DONE_RE.search(topic)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
 class ExamManager:
     """Coordinates private exam tickets, anti-cheat answer snapshots, AI gen/grading, and #log-ai."""
 
@@ -326,6 +343,59 @@ class ExamManager:
         self._active_by_user: dict[int, ExamSession] = {}
         self._active_by_thread: dict[int, ExamSession] = {}
         self._starting_users: set[int] = set()
+        self._cleanup_task: asyncio.Task[Any] | None = None
+
+    def start_cleanup_loop(self) -> None:
+        """Start background sweeper that deletes graded exam rooms older than 1 hour."""
+        if self._cleanup_task is not None and not self._cleanup_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _sweeper() -> None:
+            while True:
+                try:
+                    await self.sweep_expired_finished_rooms()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning("Exam room cleanup sweep failed", exc_info=True)
+                await asyncio.sleep(ROOM_CLEANUP_INTERVAL_SECONDS)
+
+        self._cleanup_task = loop.create_task(_sweeper())
+
+    async def sweep_expired_finished_rooms(self, *, now_unix: int | None = None) -> int:
+        """Delete any graded exam TextChannel whose `DONE:<ts>` is >= 1 hour old."""
+        now_ts = int(time.time()) if now_unix is None else now_unix
+        deleted = 0
+        for guild in getattr(self.bot, "guilds", None) or ():
+            for ch in list(getattr(guild, "text_channels", None) or ()):
+                if ch.id in self._active_by_thread:
+                    continue
+                done_ts = extract_room_done_timestamp(ch)
+                if done_ts is None:
+                    continue
+                if now_ts - done_ts >= FINISHED_ROOM_TTL_SECONDS:
+                    try:
+                        await ch.delete(reason="Tự động xóa phòng thi sau 1 giờ hoàn tất chấm điểm")
+                        deleted += 1
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        pass
+        if deleted:
+            logger.info("Auto-deleted %d expired finished exam room(s)", deleted)
+        return deleted
+
+    async def _schedule_auto_delete(
+        self, channel: discord.TextChannel, delay_seconds: int = FINISHED_ROOM_TTL_SECONDS
+    ) -> None:
+        """Sleep ``delay_seconds`` then delete the finished exam channel if still open."""
+        try:
+            await asyncio.sleep(delay_seconds)
+            await channel.delete(reason="Tự động xóa phòng thi sau 1 giờ hoàn tất chấm điểm")
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException, asyncio.CancelledError):
+            pass
 
     @property
     def active_threads(self) -> set[int]:
@@ -964,6 +1034,8 @@ class ExamManager:
             await self._log_exam_result(session, score)
 
             if isinstance(thread, discord.TextChannel):
+                done_ts = int(time.time())
+                delete_at = done_ts + FINISHED_ROOM_TTL_SECONDS
                 member = thread.guild.get_member(session.user_id)
                 if member is not None:
                     try:
@@ -975,15 +1047,25 @@ class ExamManager:
                         )
                     except discord.HTTPException:
                         pass
+                base_topic = (getattr(thread, "topic", None) or f"Phòng thi {cfg.display_name} của {session.user_display} (ID: {session.user_id})").split("| DONE:")[0].strip()
+                try:
+                    await thread.edit(topic=f"{base_topic} | DONE:{done_ts}")
+                except discord.HTTPException:
+                    pass
                 close_view = CloseExamChannelView(self.bot, session.user_id)
                 await thread.send(
                     embed=discord.Embed(
                         title="ĐÓNG PHÒNG THI",
-                        description="Bạn có thể đọc lại bảng điểm và nhận xét bên trên. Khi xem xong hãy bấm nút bên dưới để đóng & xóa phòng thi này.",
+                        description=(
+                            "Bạn có thể đọc lại bảng điểm và nhận xét bên trên.\n"
+                            f"Phòng thi này sẽ **tự động xóa sau 1 tiếng** (<t:{delete_at}:R>), "
+                            "hoặc bấm nút bên dưới để đóng & xóa ngay."
+                        ),
                         color=discord.Color.light_grey(),
                     ),
                     view=close_view,
                 )
+                asyncio.create_task(self._schedule_auto_delete(thread))
             else:
                 try:
                     await thread.edit(locked=True)

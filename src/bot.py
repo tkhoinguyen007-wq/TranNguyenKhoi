@@ -698,6 +698,8 @@ class DiscordGeminiBot(commands.Bot):
             self._staff_identities_synced = True
             await self._sync_staff_identities()
 
+        self.exam_manager.start_cleanup_loop()
+
     async def _sync_staff_identities(
         self, rename_limit: int = 80, resign_limit: int = 100
     ) -> tuple[int, int]:
