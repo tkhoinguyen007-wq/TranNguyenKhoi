@@ -540,6 +540,32 @@ class ExamManager:
             include_staff=include_staff,
         )
 
+    async def _send_exam_embeds(
+        self,
+        thread: discord.TextChannel | discord.Thread,
+        *,
+        title: str,
+        description: str,
+        color: discord.Color,
+        view: discord.ui.View | None = None,
+        footer: str | None = None,
+    ) -> discord.Message:
+        """Send one or more consistent Discord Embeds (safely splitting >3800-char bodies)."""
+        chunks = split_message(description, max_length=3800) or ["(Trống)"]
+        last_msg: discord.Message | None = None
+        for idx, chunk in enumerate(chunks):
+            embed_title = title if idx == 0 else f"{title} (tiếp)"
+            embed = discord.Embed(title=embed_title, description=chunk, color=color)
+            is_last = idx == len(chunks) - 1
+            if is_last and footer:
+                embed.set_footer(text=footer)
+            if is_last and view is not None:
+                last_msg = await thread.send(embed=embed, view=view)
+            else:
+                last_msg = await thread.send(embed=embed)
+        assert last_msg is not None
+        return last_msg
+
     async def _wait_for_stage(
         self,
         thread: discord.TextChannel | discord.Thread,
@@ -561,7 +587,12 @@ class ExamManager:
                 if session.cancelled:
                     return
                 try:
-                    await thread.send("Còn **30 giây** nữa là hết giờ phần này, hãy gửi nốt câu trả lời!")
+                    warn_embed = discord.Embed(
+                        title="CẢNH BÁO THỜI GIAN",
+                        description="Còn **30 giây** nữa là hết giờ phần này, hãy gửi nốt câu trả lời!",
+                        color=discord.Color.gold(),
+                    )
+                    await thread.send(embed=warn_embed)
                 except discord.HTTPException:
                     pass
                 try:
@@ -577,7 +608,7 @@ class ExamManager:
     async def _run_exam_flow(
         self, thread: discord.TextChannel | discord.Thread, session: ExamSession
     ) -> None:
-        """Main lifecycle coroutine for one exam ticket."""
+        """Main lifecycle coroutine for one exam ticket (100% unified Embed cards)."""
         cfg = session.config
         gen_task: asyncio.Task[GeneratedExamContent] | None = None
 
@@ -586,13 +617,18 @@ class ExamManager:
             if session.scenario_rule_sets or cfg.staff_command_count > 0 or cfg.staff_cases:
                 gen_task = asyncio.create_task(self._generate_exam_content(session))
 
-            intro = (
-                f"## PHÒNG THI: {cfg.display_name.upper()}\n"
-                f"> **Thí sinh:** <@{session.user_id}> (`{session.user_display}`) · **Mã phòng:** `{session.session_id}`\n"
-                "Hãy gõ câu trả lời trực tiếp tại phòng này. "
-                "Hết giờ bot sẽ tự động chốt đáp án ngay lập tức (chỉnh sửa tin nhắn sau khi hết giờ sẽ không được tính)."
+            intro_embed = discord.Embed(
+                title=f"PHÒNG THI: {cfg.display_name.upper()}",
+                description=(
+                    f"• **Thí sinh:** <@{session.user_id}> (`{session.user_display}`)\n"
+                    f"• **Mã phòng:** `{session.session_id}`\n\n"
+                    "Hãy gõ câu trả lời trực tiếp tại phòng này. "
+                    "Hết giờ bot sẽ tự động chốt đáp án ngay lập tức "
+                    "*(chỉnh sửa tin nhắn sau khi hết giờ sẽ không được tính)*."
+                ),
+                color=discord.Color.blurple(),
             )
-            await thread.send(intro)
+            await thread.send(embed=intro_embed)
 
             # ================= PART 1: SA-MP RULES =================
             if session.asked_rules:
@@ -600,18 +636,20 @@ class ExamManager:
                 session.accepting_answers = True
                 end_unix = int(time.time()) + cfg.rule_seconds
                 codes_line = "  ·  ".join(f"**`{r.code}`**" for r in session.asked_rules)
-                part1_embed = discord.Embed(
-                    title=f"PHẦN 1: LUẬT SA-MP ({len(session.asked_rules)} CÂU — {cfg.max_rule_points:g} ĐIỂM)",
-                    description=(
-                        f"Nêu **Tên tiếng Anh** và **Định nghĩa** của các luật sau:\n\n"
-                        f"{codes_line}\n\n"
-                        f"• Thời gian: **{cfg.rule_seconds} giây** (hết giờ <t:{end_unix}:R>)\n"
-                        "• Thang điểm: Đủ cả 2 ý = **`+0.25đ`** · Thiếu/sai 1 trong 2 = **`+0.15đ`** · Sai cả 2 = **`0đ`**"
-                    ),
-                    color=discord.Color.blue(),
+                part1_desc = (
+                    f"Nêu **Tên tiếng Anh** và **Định nghĩa** của các luật sau:\n\n"
+                    f"{codes_line}\n\n"
+                    f"• **Thời gian:** **{cfg.rule_seconds} giây** (hết giờ <t:{end_unix}:R>)\n"
+                    "• **Thang điểm:** Đủ cả 2 ý = **`+0.25đ`** · Thiếu/sai 1 trong 2 = **`+0.15đ`** · Sai cả 2 = **`0đ`**"
                 )
                 step_view = ExamStepView(self, session, label="✅ DONE sớm")
-                msg_p1 = await thread.send(embed=part1_embed, view=step_view)
+                msg_p1 = await self._send_exam_embeds(
+                    thread,
+                    title=f"PHẦN 1 — LUẬT SA-MP ({len(session.asked_rules)} CÂU · {cfg.max_rule_points:g} ĐIỂM)",
+                    description=part1_desc,
+                    color=discord.Color.blue(),
+                    view=step_view,
+                )
                 await self._wait_for_stage(thread, session, cfg.rule_seconds)
                 session.accepting_answers = False
                 step_view.disable_all()
@@ -623,19 +661,33 @@ class ExamManager:
                     await self._handle_cancelled(thread, session)
                     return
                 await thread.send(
-                    f"Đã chốt bài làm **Phần 1** (`{len(session.stage_answers['rules'])}` tin nhắn đã ghi nhận)."
+                    embed=discord.Embed(
+                        title="ĐÃ CHỐT PHẦN 1",
+                        description=f"Đã ghi nhận **`{len(session.stage_answers['rules'])}`** tin nhắn bài làm Phần 1.",
+                        color=discord.Color.green(),
+                    )
                 )
 
             # Wait for pre-generated Part 2/3 content if needed
             if gen_task is not None:
                 if not gen_task.done():
-                    await thread.send("Đang chuẩn bị đề tình huống, vui lòng chờ vài giây...")
+                    await thread.send(
+                        embed=discord.Embed(
+                            title="ĐANG CHUẨN BỊ ĐỀ TIẾP THEO",
+                            description="Bot đang tạo đề tình huống, vui lòng chờ vài giây...",
+                            color=discord.Color.blurple(),
+                        )
+                    )
                 try:
                     session.generated_content = await gen_task
                 except Exception:
                     logger.exception("Failed to generate exam scenarios/staff content")
                     await thread.send(
-                        "Xin lỗi, AI tạm thời gặp lỗi khi tạo đề tình huống. Bot sẽ chấm các phần bạn đã làm!"
+                        embed=discord.Embed(
+                            title="THÔNG BÁO HỆ THỐNG",
+                            description="AI tạm thời gặp lỗi khi tạo đề tình huống. Bot sẽ chuyển sang chấm các phần bạn đã làm.",
+                            color=discord.Color.orange(),
+                        )
                     )
                     session.generated_content = GeneratedExamContent()
 
@@ -657,20 +709,21 @@ class ExamManager:
                     end_unix = int(time.time()) + sc_seconds
                     before_count = len(session.stage_answers["scenarios"])
 
-                    header = (
-                        f"### PHẦN 2 — TÌNH HUỐNG {idx}/{total_scenarios} "
-                        f"(`{round(err_cnt * cfg.points_per_scenario_error, 2):g}` ĐIỂM)\n"
+                    part2_desc = (
                         f"• **Gợi ý:** Tình huống này có **`{err_cnt}` lỗi vi phạm** luật SA-MP cần tìm "
                         f"(mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
                         f"• Hãy chỉ rõ từng nhân vật và mã luật vi phạm tương ứng.\n"
-                        f"• Thời gian câu này: **{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s` · hết giờ <t:{end_unix}:R>)\n\n"
-                        f"{sc.get('text', '').strip()}"
+                        f"• **Thời gian câu này:** **{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s` · hết giờ <t:{end_unix}:R>)\n\n"
+                        f"**Nội dung tình huống:**\n{sc.get('text', '').strip()}"
                     )
                     step_view_p2 = ExamStepView(self, session, label="✅ DONE sớm")
-                    chunks_p2 = split_message(header)
-                    for chunk in chunks_p2[:-1]:
-                        await thread.send(chunk)
-                    msg_p2 = await thread.send(chunks_p2[-1], view=step_view_p2)
+                    msg_p2 = await self._send_exam_embeds(
+                        thread,
+                        title=f"PHẦN 2 — TÌNH HUỐNG {idx}/{total_scenarios} ({round(err_cnt * cfg.points_per_scenario_error, 2):g} ĐIỂM)",
+                        description=part2_desc,
+                        color=discord.Color.blue(),
+                        view=step_view_p2,
+                    )
 
                     await self._wait_for_stage(thread, session, sc_seconds)
                     session.accepting_answers = False
@@ -685,7 +738,11 @@ class ExamManager:
                         return
                     captured = len(session.stage_answers["scenarios"]) - before_count
                     await thread.send(
-                        f"Đã chốt bài làm **Tình huống {idx}/{total_scenarios}** (`{captured}` tin nhắn đã ghi nhận)."
+                        embed=discord.Embed(
+                            title=f"ĐÃ CHỐT TÌNH HUỐNG {idx}/{total_scenarios}",
+                            description=f"Đã ghi nhận **`{captured}`** tin nhắn bài làm Tình huống {idx}.",
+                            color=discord.Color.green(),
+                        )
                     )
 
             # ================= OPTIONAL RESERVE PROMPT FOR M.D =================
@@ -695,12 +752,15 @@ class ExamManager:
             )
             if has_staff_part and cfg.staff_is_optional_reserve:
                 choice_view = MdReserveChoiceView(session)
-                choice_msg = await thread.send(
-                    "### PHẦN 3 DỰ PHÒNG (M.D — +5 ĐIỂM CẠNH TRANH)\n"
-                    "Bạn đã hoàn thành 2 phần chính (thang **10 điểm**). "
-                    "Bạn có muốn làm thêm **Phần 3 Dự phòng** (1 câu lệnh + 1 tình huống STAFF 4 ý) không?",
-                    view=choice_view,
+                choice_embed = discord.Embed(
+                    title="PHẦN 3 DỰ PHÒNG (M.D — +5 ĐIỂM CẠNH TRANH)",
+                    description=(
+                        "Bạn đã hoàn thành 2 phần chính (thang **10 điểm**).\n"
+                        "Bạn có muốn làm thêm **Phần 3 Dự phòng** (1 câu lệnh + 1 tình huống STAFF 4 ý) không?"
+                    ),
+                    color=discord.Color.gold(),
                 )
+                choice_msg = await thread.send(embed=choice_embed, view=choice_view)
                 await choice_view.wait()
                 choice_view.disable_all()
                 try:
@@ -718,9 +778,8 @@ class ExamManager:
                 end_unix = int(time.time()) + cfg.staff_seconds
 
                 p3_lines = [
-                    f"### PHẦN 3: NGHIỆP VỤ STAFF ({cfg.max_staff_points:g} ĐIỂM)",
-                    f"• Thời gian: **{cfg.staff_seconds} giây** (hết giờ <t:{end_unix}:R>)",
-                    "• Lưu ý: Đọc kỹ các câu gài bẫy, trả lời đầy đủ trình tự xử lý thực tế.",
+                    f"• **Thời gian:** **{cfg.staff_seconds} giây** (hết giờ <t:{end_unix}:R>)",
+                    "• **Lưu ý:** Đọc kỹ các câu gài bẫy, trả lời đầy đủ trình tự xử lý thực tế.",
                     "",
                 ]
                 if gen.staff_commands:
@@ -747,10 +806,13 @@ class ExamManager:
                         p3_lines.append("")
 
                 step_view_p3 = ExamStepView(self, session, label="✅ DONE sớm")
-                chunks_p3 = split_message("\n".join(p3_lines))
-                for chunk in chunks_p3[:-1]:
-                    await thread.send(chunk)
-                msg_p3 = await thread.send(chunks_p3[-1], view=step_view_p3)
+                msg_p3 = await self._send_exam_embeds(
+                    thread,
+                    title=f"PHẦN 3 — NGHIỆP VỤ STAFF ({cfg.max_staff_points:g} ĐIỂM)",
+                    description="\n".join(p3_lines),
+                    color=discord.Color.blue(),
+                    view=step_view_p3,
+                )
 
                 await self._wait_for_stage(thread, session, cfg.staff_seconds)
                 session.accepting_answers = False
@@ -766,14 +828,24 @@ class ExamManager:
             # ================= DONE: GRADE & REPORT =================
             session.current_stage = "done"
             session.accepting_answers = False
-            await thread.send("**DONE!** Đã khóa bài làm. Bot đang quét lại và chấm điểm chi tiết...")
+            await thread.send(
+                embed=discord.Embed(
+                    title="HOÀN TẤT BÀI THI (DONE)",
+                    description="Đã khóa bài làm. Bot đang quét lại và chấm điểm chi tiết...",
+                    color=discord.Color.blurple(),
+                )
+            )
 
             try:
                 score = await self._grade_exam(session)
             except Exception:
                 logger.exception("Exam grading failed for session %s", session.session_id)
                 await thread.send(
-                    "Xin lỗi, gặp lỗi khi chấm bài tự động lúc này. Bài làm của bạn vẫn được giữ nguyên trong phòng này để Quản lí xem trực tiếp."
+                    embed=discord.Embed(
+                        title="LỖI CHẤM BÀI TỰ ĐỘNG",
+                        description="Xin lỗi, gặp lỗi khi chấm bài lúc này. Bài làm của bạn vẫn được giữ nguyên trong phòng này để Quản lí xem trực tiếp.",
+                        color=discord.Color.red(),
+                    )
                 )
                 return
 
@@ -794,7 +866,11 @@ class ExamManager:
                         pass
                 close_view = CloseExamChannelView(self.bot, session.user_id)
                 await thread.send(
-                    "Bạn có thể đọc lại nhận xét bên trên. Khi xem xong hãy bấm nút bên dưới để đóng & xóa mục chat này:",
+                    embed=discord.Embed(
+                        title="ĐÓNG PHÒNG THI",
+                        description="Bạn có thể đọc lại bảng điểm và nhận xét bên trên. Khi xem xong hãy bấm nút bên dưới để đóng & xóa phòng thi này.",
+                        color=discord.Color.light_grey(),
+                    ),
                     view=close_view,
                 )
             else:
@@ -807,7 +883,13 @@ class ExamManager:
         except Exception:
             logger.exception("Unhandled error in exam flow %s", session.session_id)
             try:
-                await thread.send("Phòng thi gặp sự cố ngoài ý muốn và đã dừng lại.")
+                await thread.send(
+                    embed=discord.Embed(
+                        title="SỰ CỐ PHÒNG THI",
+                        description="Phòng thi gặp sự cố ngoài ý muốn và đã dừng lại.",
+                        color=discord.Color.red(),
+                    )
+                )
             except discord.HTTPException:
                 pass
         finally:
@@ -822,11 +904,23 @@ class ExamManager:
         session.current_stage = "done"
         try:
             if isinstance(thread, discord.TextChannel):
-                await thread.send("Bài thi đã được hủy. Mục chat riêng này sẽ tự động xóa sau **5 giây**...")
+                await thread.send(
+                    embed=discord.Embed(
+                        title="ĐÃ HỦY BÀI THI",
+                        description="Bài thi đã được hủy. Phòng chat riêng này sẽ tự động xóa sau **5 giây**...",
+                        color=discord.Color.red(),
+                    )
+                )
                 await asyncio.sleep(5)
                 await thread.delete(reason=f"Hủy bài thi thử {session.session_id}")
             else:
-                await thread.send("Bài thi đã được hủy. Phòng thi sẽ bị khóa lại.")
+                await thread.send(
+                    embed=discord.Embed(
+                        title="ĐÃ HỦY BÀI THI",
+                        description="Bài thi đã được hủy. Phòng thi sẽ bị khóa lại.",
+                        color=discord.Color.red(),
+                    )
+                )
                 await thread.edit(locked=True, archived=True)
         except discord.HTTPException:
             pass
@@ -881,8 +975,8 @@ class ExamManager:
             )
         await thread.send(embed=summary_embed)
 
-        # Detailed breakdown
-        detail_lines: list[str] = ["### CHI TIẾT CHẤM ĐIỂM"]
+        # Detailed breakdown inside unified Embed card(s)
+        detail_lines: list[str] = []
         if score.rule_details:
             detail_lines.append("**Phần 1 — Luật SA-MP:**")
             for item in score.rule_details:
@@ -909,8 +1003,13 @@ class ExamManager:
                     f"• **{st['label']}** (**`{st['points']:g}/{st['max_points']:g}đ`**){note}"
                 )
 
-        for chunk in split_message("\n".join(detail_lines)):
-            await thread.send(chunk)
+        if detail_lines:
+            await self._send_exam_embeds(
+                thread,
+                title="CHI TIẾT CHẤM ĐIỂM",
+                description="\n".join(detail_lines).strip(),
+                color=color,
+            )
 
     async def _log_exam_result(
         self,
