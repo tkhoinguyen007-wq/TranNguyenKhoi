@@ -63,14 +63,15 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
 def can_access_exam_mode(
     user: Any,
     required_roles: tuple[str, ...],
-    *,
-    is_manager: bool = False,
 ) -> bool:
-    """Return True if ``user`` holds one of the required roles (or is a manager/owner)."""
-    if not required_roles or is_manager:
+    """Strictly require one of ``required_roles`` for mock exams (empty = open to all)."""
+    if not required_roles:
         return True
     roles = getattr(user, "roles", None) or ()
-    user_role_names = [(getattr(r, "name", "") or "").strip().lower() for r in roles]
+    user_role_names = [
+        unicodedata.normalize("NFKC", (getattr(r, "name", "") or "")).strip().lower()
+        for r in roles
+    ]
     for req in required_roles:
         req_low = req.lower()
         if any(req_low in name for name in user_role_names):
@@ -122,7 +123,7 @@ def _is_management_role(role: Any) -> bool:
         getattr(perms, "administrator", False) or getattr(perms, "manage_guild", False)
     ):
         return True
-    name = (getattr(role, "name", "") or "").strip().lower()
+    name = unicodedata.normalize("NFKC", (getattr(role, "name", "") or "")).strip().lower()
     keywords = (
         "manager department",
         "quản lí",
@@ -131,6 +132,7 @@ def _is_management_role(role: Any) -> bool:
         "ban lanh dao",
         "lãnh đạo",
         "lanh dao",
+        "leader",
         "owner",
         "admin",
         "founder",
@@ -278,12 +280,12 @@ class ExamManager:
         interaction: discord.Interaction,
         config: ExamModeConfig,
     ) -> None:
-        """Validate role & concurrency, create a Private Thread ticket, and start the exam flow."""
-        is_mgr = self.bot.is_api_manager(interaction.user)
-        if not can_access_exam_mode(interaction.user, config.required_roles, is_manager=is_mgr):
+        """Validate strict role requirement & concurrency, create private ticket channel, and start exam."""
+        if not can_access_exam_mode(interaction.user, config.required_roles):
             req_text = " / ".join(r.title() for r in config.required_roles)
             await interaction.response.send_message(
-                f"Bạn cần có Role **{req_text}** để tham gia chế độ **{config.display_name}**.",
+                f"Bạn không đủ điều kiện! Phải có Role **{req_text}** mới có thể tham gia **{config.display_name}**.\n"
+                "-# Bạn vẫn có thể chọn **4. Luyện tập** (không yêu cầu Role).",
                 ephemeral=True,
             )
             return

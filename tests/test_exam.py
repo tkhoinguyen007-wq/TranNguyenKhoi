@@ -171,16 +171,28 @@ def test_deterministic_scoring_rules_scenarios_and_staff() -> None:
 
 
 def test_role_gating_and_json_parser() -> None:
-    helper = SimpleNamespace(roles=[SimpleNamespace(name="Helper")])
-    support = SimpleNamespace(roles=[SimpleNamespace(name="Support")])
+    helper = SimpleNamespace(roles=[SimpleNamespace(name="Helper - STAFF")])
+    support = SimpleNamespace(roles=[SimpleNamespace(name="Support - STAFF")])
+    manager_only = SimpleNamespace(roles=[SimpleNamespace(name="Manager Department")])
     member = SimpleNamespace(roles=[SimpleNamespace(name="Member")])
 
+    # Support exam -> strictly requires Helper role
     assert can_access_exam_mode(helper, ("helper",)) is True
-    assert can_access_exam_mode(helper, ("support",)) is False
-    assert can_access_exam_mode(support, ("support",)) is True
+    assert can_access_exam_mode(support, ("helper",)) is False
+    assert can_access_exam_mode(manager_only, ("helper",)) is False
     assert can_access_exam_mode(member, ("helper",)) is False
-    assert can_access_exam_mode(member, ("helper",), is_manager=True) is True
+
+    # Advisors & M.D exams -> strictly require Support role
+    assert can_access_exam_mode(support, ("support",)) is True
+    assert can_access_exam_mode(helper, ("support",)) is False
+    assert can_access_exam_mode(manager_only, ("support",)) is False
+    assert can_access_exam_mode(member, ("support",)) is False
+
+    # Practice -> open to all roles
     assert can_access_exam_mode(member, ()) is True
+    assert can_access_exam_mode(helper, ()) is True
+    assert can_access_exam_mode(support, ()) is True
+    assert can_access_exam_mode(manager_only, ()) is True
 
     parsed = extract_json_object('```json\n{"rules": [{"code": "DM"}]}\n```')
     assert parsed["rules"][0]["code"] == "DM"
