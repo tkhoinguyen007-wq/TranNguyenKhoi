@@ -236,6 +236,34 @@ EXAM_GRADE_SYSTEM_INSTRUCTION = (
 )
 
 
+def _split_embed_text(text: str, max_length: int = 3800) -> list[str]:
+    """Split text cleanly for Discord Embed descriptions (up to 4096 chars per embed)."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_length:
+        return [cleaned]
+
+    chunks: list[str] = []
+    remaining = cleaned
+    while len(remaining) > max_length:
+        window = remaining[:max_length]
+        split_at = window.rfind("\n\n")
+        if split_at < max_length // 2:
+            split_at = window.rfind("\n")
+        if split_at < max_length // 2:
+            split_at = window.rfind(" ")
+        if split_at <= 0:
+            split_at = max_length
+        chunk = remaining[:split_at].rstrip()
+        if chunk:
+            chunks.append(chunk)
+        remaining = remaining[split_at:].lstrip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
 class ExamManager:
     """Coordinates private exam threads, anti-cheat answer snapshots, AI gen/grading, and #log-ai."""
 
@@ -551,7 +579,7 @@ class ExamManager:
         footer: str | None = None,
     ) -> discord.Message:
         """Send one or more consistent Discord Embeds (safely splitting >3800-char bodies)."""
-        chunks = split_message(description, max_length=3800) or ["(Trống)"]
+        chunks = _split_embed_text(description, max_length=3800) or ["(Trống)"]
         last_msg: discord.Message | None = None
         for idx, chunk in enumerate(chunks):
             embed_title = title if idx == 0 else f"{title} (tiếp)"
@@ -883,13 +911,20 @@ class ExamManager:
         except Exception:
             logger.exception("Unhandled error in exam flow %s", session.session_id)
             try:
-                await thread.send(
-                    embed=discord.Embed(
-                        title="SỰ CỐ PHÒNG THI",
-                        description="Phòng thi gặp sự cố ngoài ý muốn và đã dừng lại.",
-                        color=discord.Color.red(),
-                    )
+                close_view = (
+                    CloseExamChannelView(self.bot, session.user_id)
+                    if isinstance(thread, discord.TextChannel)
+                    else None
                 )
+                err_embed = discord.Embed(
+                    title="SỰ CỐ PHÒNG THI",
+                    description="Phòng thi gặp sự cố ngoài ý muốn và đã dừng lại.",
+                    color=discord.Color.red(),
+                )
+                if close_view is not None:
+                    await thread.send(embed=err_embed, view=close_view)
+                else:
+                    await thread.send(embed=err_embed)
             except discord.HTTPException:
                 pass
         finally:

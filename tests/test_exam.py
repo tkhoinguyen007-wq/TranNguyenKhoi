@@ -413,3 +413,93 @@ async def test_ingame_name_validation_and_resignation_auto_prune(tmp_path) -> No
     assert store.get_user_character_name(102) is None
     assert store.get_user_character_name(101) == "Tran_Nguyen_Khoi"
     assert store.get_user_character_name(103) == "Hatsune_Miku"
+
+
+@pytest.mark.asyncio
+async def test_run_exam_flow_sends_unified_embeds_end_to_end(tmp_path) -> None:
+    import json
+    from unittest.mock import MagicMock, patch
+    import discord
+
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.1-flash-lite",
+        thinking_level="low",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        event_file=tmp_path / "events.json",
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+    manager = bot.exam_manager
+
+    cfg = build_practice_exam_config(2, 1, 2)
+    asked_rules = sample_rules(2)
+    sc_sets = sample_scenario_rule_sets((2,))
+    session = ExamSession(
+        session_id="e2e12345",
+        user_id=777,
+        user_display="Tran_Nguyen_Khoi",
+        thread_id=123456,
+        config=cfg,
+        asked_rules=asked_rules,
+        scenario_rule_sets=sc_sets,
+    )
+    manager._active_by_user[777] = session
+    manager._active_by_thread[123456] = session
+
+    sent_calls: list[dict] = []
+
+    async def fake_send(*args, **kwargs):
+        sent_calls.append({"args": args, "kwargs": kwargs})
+        return SimpleNamespace(edit=AsyncMock())
+
+    fake_ch = MagicMock(spec=discord.TextChannel)
+    fake_ch.id = 123456
+    fake_ch.send = AsyncMock(side_effect=fake_send)
+    fake_ch.set_permissions = AsyncMock()
+    fake_ch.guild = SimpleNamespace(get_member=lambda _uid: None)
+
+    gen_payload = json.dumps(
+        {
+            "scenarios": [
+                {"index": 1, "text": "Nhân vật A và B gây rối tại bệnh viện.", "expected_codes": [r.code for r in sc_sets[0]]}
+            ],
+            "staff_commands": [],
+            "staff_cases": [],
+        },
+        ensure_ascii=False,
+    )
+    grade_payload = json.dumps(
+        {
+            "rules": [{"code": r.code, "english_ok": True, "definition_ok": True, "note": "Chuẩn"} for r in asked_rules],
+            "scenarios": [{"index": 1, "matched_codes": [sc_sets[0][0].code], "note": "Thiếu 1 lỗi"}],
+            "staff_commands": [],
+            "staff_cases": [],
+            "overall_comment": "Tốt!",
+        },
+        ensure_ascii=False,
+    )
+
+    async def instant_wait(_thread, sess, _secs):
+        sess.stage_answers[sess.current_stage].append("Câu trả lời test")
+
+    with (
+        patch.object(bot.ai_service, "generate_stateless", new=AsyncMock(side_effect=[gen_payload, grade_payload])),
+        patch.object(manager, "_wait_for_stage", new=AsyncMock(side_effect=instant_wait)),
+        patch.object(manager, "_log_exam_result", new=AsyncMock()),
+    ):
+        await manager._run_exam_flow(fake_ch, session)
+
+    # Every single message sent inside the exam room must be an Embed (no mixed plain text!)
+    assert len(sent_calls) >= 6
+    for call in sent_calls:
+        assert not call["args"], f"Unexpected plain text message: {call['args']}"
+        assert isinstance(call["kwargs"].get("embed"), discord.Embed)
+    titles = [c["kwargs"]["embed"].title for c in sent_calls]
+    assert any("PHẦN 1" in (t or "") for t in titles)
+    assert any("PHẦN 2" in (t or "") for t in titles)
+    assert any("KẾT QUẢ" in (t or "") for t in titles)
+    assert not any("SỰ CỐ PHÒNG THI" in (t or "") for t in titles)
