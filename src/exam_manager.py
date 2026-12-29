@@ -20,6 +20,7 @@ from src.samp_rules import (
     MAX_PRACTICE_RULES,
     MAX_PRACTICE_SCENARIOS,
     RULES_BY_CODE,
+    SECONDS_PER_SCENARIO_ERROR,
     ComputedExamScore,
     ExamModeConfig,
     SampRule,
@@ -192,6 +193,7 @@ class ExamSession:
     started_at: datetime = field(default_factory=lambda: datetime.now(VN_TZ))
     accepting_answers: bool = False
     current_stage: str = "init"  # "rules" | "scenarios" | "staff" | "done"
+    current_scenario_index: int | None = None
     stage_answers: dict[str, list[str]] = field(
         default_factory=lambda: {"rules": [], "scenarios": [], "staff": []}
     )
@@ -259,6 +261,8 @@ class ExamManager:
         ):
             content = (message.content or "").strip()
             if content:
+                if session.current_stage == "scenarios" and session.current_scenario_index is not None:
+                    content = f"[Tình huống {session.current_scenario_index}]: {content}"
                 session.stage_answers[session.current_stage].append(content)
         return True
 
@@ -594,7 +598,7 @@ class ExamManager:
                     ),
                     color=discord.Color.blue(),
                 )
-                step_view = ExamStepView(self, session, label="Nộp Phần 1 / Tiếp tục")
+                step_view = ExamStepView(self, session, label="✅ DONE sớm")
                 msg_p1 = await thread.send(embed=part1_embed, view=step_view)
                 await self._wait_for_stage(thread, session, cfg.rule_seconds)
                 session.accepting_answers = False
@@ -625,49 +629,50 @@ class ExamManager:
 
             gen = session.generated_content or GeneratedExamContent()
 
-            # ================= PART 2: SA-MP SCENARIOS =================
+            # ================= PART 2: SA-MP SCENARIOS (ONE BY ONE: errors * 50s EACH) =================
             if session.scenario_rule_sets and gen.scenarios:
                 session.current_stage = "scenarios"
-                session.accepting_answers = True
-                end_unix = int(time.time()) + cfg.scenario_seconds
-                total_errors = sum(cfg.scenario_error_counts)
-
-                sc_blocks: list[str] = []
+                total_scenarios = len(gen.scenarios)
                 for idx, sc in enumerate(gen.scenarios, start=1):
                     err_cnt = (
                         cfg.scenario_error_counts[idx - 1]
                         if idx - 1 < len(cfg.scenario_error_counts)
                         else len(sc.get("expected_codes") or [])
                     )
-                    sc_blocks.append(
-                        f"**Tình huống {idx}** *(gồm `{err_cnt}` lỗi vi phạm)*:\n{sc.get('text', '').strip()}"
+                    sc_seconds = max(50, err_cnt * SECONDS_PER_SCENARIO_ERROR)
+                    session.current_scenario_index = idx
+                    session.accepting_answers = True
+                    end_unix = int(time.time()) + sc_seconds
+                    before_count = len(session.stage_answers["scenarios"])
+
+                    header = (
+                        f"### PHẦN 2 — TÌNH HUỐNG {idx}/{total_scenarios} "
+                        f"(`{err_cnt}` LỖI · `{round(err_cnt * cfg.points_per_scenario_error, 2):g}` ĐIỂM)\n"
+                        f"Chỉ rõ từng nhân vật và mã luật vi phạm (mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
+                        f"• Thời gian câu này: **{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s` · hết giờ <t:{end_unix}:R>)\n\n"
+                        f"{sc.get('text', '').strip()}"
                     )
+                    step_view_p2 = ExamStepView(self, session, label="✅ DONE sớm")
+                    chunks_p2 = split_message(header)
+                    for chunk in chunks_p2[:-1]:
+                        await thread.send(chunk)
+                    msg_p2 = await thread.send(chunks_p2[-1], view=step_view_p2)
 
-                header = (
-                    f"### PHẦN 2: TÌNH HUỐNG LUẬT SA-MP ({total_errors} LỖI — {cfg.max_scenario_points:g} ĐIỂM)\n"
-                    f"Chỉ rõ từng nhân vật và mã luật vi phạm (mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
-                    f"• Thời gian: **{cfg.scenario_seconds} giây** (hết giờ <t:{end_unix}:R>)\n\n"
-                    + "\n\n".join(sc_blocks)
-                )
-                step_view_p2 = ExamStepView(self, session, label="Nộp Phần 2 / Tiếp tục")
-                chunks_p2 = split_message(header)
-                for chunk in chunks_p2[:-1]:
-                    await thread.send(chunk)
-                msg_p2 = await thread.send(chunks_p2[-1], view=step_view_p2)
-
-                await self._wait_for_stage(thread, session, cfg.scenario_seconds)
-                session.accepting_answers = False
-                step_view_p2.disable_all()
-                try:
-                    await msg_p2.edit(view=step_view_p2)
-                except discord.HTTPException:
-                    pass
-                if session.cancelled:
-                    await self._handle_cancelled(thread, session)
-                    return
-                await thread.send(
-                    f"Đã chốt bài làm **Phần 2** (`{len(session.stage_answers['scenarios'])}` tin nhắn đã ghi nhận)."
-                )
+                    await self._wait_for_stage(thread, session, sc_seconds)
+                    session.accepting_answers = False
+                    session.current_scenario_index = None
+                    step_view_p2.disable_all()
+                    try:
+                        await msg_p2.edit(view=step_view_p2)
+                    except discord.HTTPException:
+                        pass
+                    if session.cancelled:
+                        await self._handle_cancelled(thread, session)
+                        return
+                    captured = len(session.stage_answers["scenarios"]) - before_count
+                    await thread.send(
+                        f"Đã chốt bài làm **Tình huống {idx}/{total_scenarios}** (`{captured}` tin nhắn đã ghi nhận)."
+                    )
 
             # ================= OPTIONAL RESERVE PROMPT FOR M.D =================
             has_staff_part = (
@@ -727,7 +732,7 @@ class ExamManager:
                             p3_lines.append(f"- **{sub_spec.label})** {q_text} *({sub_spec.points:g}đ)*")
                         p3_lines.append("")
 
-                step_view_p3 = ExamStepView(self, session, label="Nộp bài & Chấm điểm")
+                step_view_p3 = ExamStepView(self, session, label="✅ DONE sớm")
                 chunks_p3 = split_message("\n".join(p3_lines))
                 for chunk in chunks_p3[:-1]:
                     await thread.send(chunk)
@@ -1125,7 +1130,7 @@ class ExamStepView(discord.ui.View):
             if isinstance(item, discord.ui.Button):
                 item.disabled = True
 
-    @discord.ui.button(label="Nộp phần này / Tiếp tục", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="✅ DONE sớm", style=discord.ButtonStyle.success)
     async def submit_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
@@ -1135,7 +1140,7 @@ class ExamStepView(discord.ui.View):
             )
             return
         self.session.step_done_event.set()
-        await interaction.response.send_message("Đã ghi nhận nộp phần này!", ephemeral=True)
+        await interaction.response.send_message("Đã xác nhận DONE sớm, chuyển bước tiếp theo!", ephemeral=True)
 
     @discord.ui.button(label="Hủy bài thi", style=discord.ButtonStyle.danger)
     async def cancel_btn(

@@ -45,7 +45,8 @@ def test_samp_rule_catalog_and_mode_specs() -> None:
 
     sup = build_support_exam_config()
     assert sup.num_rules == 4
-    assert sup.rule_seconds == 180
+    assert sup.rule_seconds == 240
+    assert sup.scenario_seconds == 300
     assert sup.max_rule_points == 1.0
     assert sup.max_scenario_points == 3.0
     assert sup.max_staff_points == 6.0
@@ -54,7 +55,8 @@ def test_samp_rule_catalog_and_mode_specs() -> None:
 
     adv = build_advisors_exam_config()
     assert adv.num_rules == 6
-    assert adv.rule_seconds == 270
+    assert adv.rule_seconds == 360
+    assert adv.scenario_seconds == 500
     assert adv.max_rule_points == 1.5
     assert adv.max_scenario_points == 3.5
     assert adv.max_staff_points == 5.0
@@ -63,7 +65,8 @@ def test_samp_rule_catalog_and_mode_specs() -> None:
 
     md = build_md_exam_config()
     assert md.num_rules == 20
-    assert md.rule_seconds == 900
+    assert md.rule_seconds == 1200
+    assert md.scenario_seconds == 500
     assert sum(md.scenario_error_counts) == 10
     assert md.max_total_points(include_staff=False) == 10.0
     assert md.max_total_points(include_staff=True) == 15.0
@@ -74,8 +77,13 @@ def test_samp_rule_catalog_and_mode_specs() -> None:
 def test_practice_bounds_validation() -> None:
     ok = build_practice_exam_config(MAX_PRACTICE_RULES, MAX_PRACTICE_SCENARIOS, MAX_PRACTICE_ERRORS_PER_SCENARIO)
     assert ok.num_rules == 37
-    assert ok.rule_seconds == 37 * 45
+    assert ok.rule_seconds == 37 * 60
     assert ok.scenario_error_counts == (10, 10, 10)
+    assert ok.scenario_seconds == 30 * 50
+
+    ex8 = build_practice_exam_config(5, 1, 8)
+    assert ex8.rule_seconds == 300
+    assert ex8.scenario_seconds == 400
 
     with pytest.raises(ValueError):
         build_practice_exam_config(38, 1, 4)

@@ -65,7 +65,8 @@ RULES_BY_CODE: dict[str, SampRule] = {rule.code.upper(): rule for rule in SAMP_R
 MAX_PRACTICE_RULES = 37
 MAX_PRACTICE_SCENARIOS = 3
 MAX_PRACTICE_ERRORS_PER_SCENARIO = 10
-SECONDS_PER_RULE = 45
+SECONDS_PER_RULE = 60
+SECONDS_PER_SCENARIO_ERROR = 50
 
 RULE_FULL_POINTS = 0.25
 RULE_PARTIAL_POINTS = 0.15
@@ -140,11 +141,11 @@ def build_support_exam_config() -> ExamModeConfig:
         display_name="Thi thử Support",
         required_roles=("helper",),
         num_rules=4,
-        rule_seconds=4 * SECONDS_PER_RULE,  # 180s
+        rule_seconds=4 * SECONDS_PER_RULE,  # 240s
         support_no_english_cap=0.75,
         scenario_error_counts=(2, 4),
         points_per_scenario_error=0.5,
-        scenario_seconds=360,
+        scenario_seconds=6 * SECONDS_PER_SCENARIO_ERROR,  # 300s (100s + 200s)
         scenario_complexity="standard",
         staff_command_count=2,
         points_per_staff_command=0.5,
@@ -171,11 +172,11 @@ def build_advisors_exam_config() -> ExamModeConfig:
         display_name="Thi thử Advisors",
         required_roles=("support",),
         num_rules=6,
-        rule_seconds=6 * SECONDS_PER_RULE,  # 270s
+        rule_seconds=6 * SECONDS_PER_RULE,  # 360s
         support_no_english_cap=None,
         scenario_error_counts=(4, 6),
         points_per_scenario_error=0.35,
-        scenario_seconds=480,
+        scenario_seconds=10 * SECONDS_PER_SCENARIO_ERROR,  # 500s (200s + 300s)
         scenario_complexity="complex",
         staff_command_count=2,
         points_per_staff_command=1.0,
@@ -207,11 +208,11 @@ def build_md_exam_config() -> ExamModeConfig:
         display_name="Thi thử M.D",
         required_roles=("support",),
         num_rules=20,
-        rule_seconds=20 * SECONDS_PER_RULE,  # 900s
+        rule_seconds=20 * SECONDS_PER_RULE,  # 1200s
         support_no_english_cap=None,
         scenario_error_counts=(th1, th2),
         points_per_scenario_error=0.5,
-        scenario_seconds=540,
+        scenario_seconds=10 * SECONDS_PER_SCENARIO_ERROR,  # 500s
         scenario_complexity="tiered",
         staff_command_count=1,
         points_per_staff_command=1.0,
@@ -249,7 +250,7 @@ def build_practice_exam_config(
         )
 
     scenario_counts = tuple([errors_per_scenario] * num_scenarios)
-    scenario_secs = num_scenarios * (90 + errors_per_scenario * 30) if num_scenarios > 0 else 0
+    scenario_secs = sum(scenario_counts) * SECONDS_PER_SCENARIO_ERROR if num_scenarios > 0 else 0
     return ExamModeConfig(
         mode_key="practice",
         display_name="Luyện tập",
