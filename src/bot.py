@@ -1598,6 +1598,53 @@ class DiscordGeminiBot(commands.Bot):
                 ephemeral=True,
             )
 
+        @self.tree.command(
+            name="clear",
+            description="Xóa số lượng tin nhắn gần nhất tại kênh hiện tại (Quản lí / Ban lãnh đạo)",
+        )
+        @app_commands.describe(so_luong="Số lượng tin nhắn cần xóa (1 - 100)")
+        async def clear_command(
+            interaction: discord.Interaction,
+            so_luong: app_commands.Range[int, 1, 100],
+        ) -> None:
+            channel = interaction.channel
+            perms = interaction.permissions
+            has_perm = self.is_api_manager(interaction.user) or bool(
+                perms and getattr(perms, "manage_messages", False)
+            )
+            if not has_perm:
+                await interaction.response.send_message(
+                    "Bạn không có quyền sử dụng lệnh `/clear` (chỉ dành cho Quản lí / Ban lãnh đạo).",
+                    ephemeral=True,
+                )
+                return
+
+            if channel is None or not hasattr(channel, "purge"):
+                await interaction.response.send_message(
+                    "Lệnh `/clear` chỉ dùng được trong kênh văn bản hoặc thread của server.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                deleted = await channel.purge(limit=so_luong)
+                await interaction.followup.send(
+                    f"Đã xóa **{len(deleted)}** tin nhắn tại kênh này.",
+                    ephemeral=True,
+                )
+            except discord.Forbidden:
+                await interaction.followup.send(
+                    "Bot thiếu quyền **Manage Messages** (Quản lý tin nhắn) tại kênh này nên không thể xóa.",
+                    ephemeral=True,
+                )
+            except discord.HTTPException as exc:
+                logger.warning("Failed to purge messages in channel %s: %s", channel.id, exc)
+                await interaction.followup.send(
+                    "Không thể xóa một số tin nhắn (có thể do lỗi kết nối Discord hoặc tin nhắn quá cũ).",
+                    ephemeral=True,
+                )
+
         @self.tree.command(name="thi", description="Đếm ngược thời gian theo giây")
         @app_commands.describe(thoi_gian="Thời gian đếm ngược tính theo giây (1 - 3600 giây)")
         async def thi_command(
