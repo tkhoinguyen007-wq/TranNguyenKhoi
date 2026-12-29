@@ -62,6 +62,177 @@ SAMP_RULES: tuple[SampRule, ...] = (
 
 RULES_BY_CODE: dict[str, SampRule] = {rule.code.upper(): rule for rule in SAMP_RULES}
 
+
+@dataclass(frozen=True)
+class GtaAeCommand:
+    """Verified in-game command on the GTA-AE SA-MP server."""
+
+    command: str
+    meaning: str
+    category: str
+
+
+# Verified GTA-AE server commands transcribed from official STAFF command lists (0 bytes on Gist)
+GTA_AE_COMMANDS: tuple[GtaAeCommand, ...] = (
+    # Nhà cửa & Tủ đồ
+    GtaAeCommand("/khoanha", "Khóa hoặc mở khóa cửa nhà của mình.", "house"),
+    GtaAeCommand("/setrentable", "Bật/tắt chế độ cho người khác thuê nhà.", "house"),
+    GtaAeCommand("/setrent", "Chỉnh giá tiền thuê nhà.", "house"),
+    GtaAeCommand("/evict", "Mời một người cụ thể ra khỏi nhà.", "house"),
+    GtaAeCommand("/evictall", "Mời toàn bộ người đang ở ra khỏi nhà.", "house"),
+    GtaAeCommand("/bannhatoi", "Bán nhà của mình.", "house"),
+    GtaAeCommand("/ringbell", "Bấm chuông cửa nhà người khác.", "house"),
+    GtaAeCommand("/hbalance", "Xem đồ và số dư đang cất trong nhà.", "house"),
+    GtaAeCommand("/hdeposit", "Cất đồ/tiền vào trong nhà.", "house"),
+    GtaAeCommand("/hwithdraw", "Lấy đồ/tiền từ trong nhà ra.", "house"),
+    GtaAeCommand("/home", "Xem vị trí ngôi nhà của mình trên bản đồ.", "house"),
+    GtaAeCommand("/houseinvite", "Mời người chơi khác vào nhà.", "house"),
+    GtaAeCommand("/unrent", "Hủy bỏ việc thuê nhà đang thuê.", "house"),
+    GtaAeCommand("/chetao closet", "Chế tạo tủ đồ trong nhà.", "house"),
+    GtaAeCommand("/closet add", "Bỏ skin vào tủ đồ trong nhà.", "house"),
+    GtaAeCommand("/closet remove", "Lấy skin từ trong tủ đồ ra.", "house"),
+    # Toys, VIP, Tài xỉu, Giấy phép, Nâng cấp
+    GtaAeCommand("/selltoy", "Bán toy cho người chơi khác.", "vip_misc"),
+    GtaAeCommand("/toys", "Chỉnh vị trí/kích thước hoặc xóa toy.", "vip_misc"),
+    GtaAeCommand("/wt", "Dùng/đeo toy nhanh.", "vip_misc"),
+    GtaAeCommand("/dt [slot]", "Tắt từng toy theo thứ tự slot đang có.", "vip_misc"),
+    GtaAeCommand("/dat", "Tắt toàn bộ toys đang bật.", "vip_misc"),
+    GtaAeCommand("/wat", "Bật tất cả toys mình đang có.", "vip_misc"),
+    GtaAeCommand("/phieucuatoi", "Xem danh sách VIP vouchers đang sở hữu.", "vip_misc"),
+    GtaAeCommand("/sellvoucher", "Bán phiếu VIP voucher.", "vip_misc"),
+    GtaAeCommand("/sellvip", "Bán gói VIP khi đang sử dụng.", "vip_misc"),
+    GtaAeCommand("/ads", "Đăng tin quảng cáo trong game.", "vip_misc"),
+    GtaAeCommand("/nextgift", "Xem thời gian còn lại để nhận quà tiếp theo.", "vip_misc"),
+    GtaAeCommand("/nextpaycheck", "Xem thời gian còn lại để nhận paycheck tiếp theo.", "vip_misc"),
+    GtaAeCommand("/togtaixiu", "Bật hoặc tắt hiển thị tài xỉu.", "vip_misc"),
+    GtaAeCommand("/taixiu", "Đánh tài xỉu (yêu cầu nhân vật đạt Level 2 trở lên).", "vip_misc"),
+    GtaAeCommand("/xemgiayphep", "Xem giấy phép lái xe của bản thân.", "vip_misc"),
+    GtaAeCommand("/huygiayphep", "Xóa/hủy giấy phép lái xe.", "vip_misc"),
+    GtaAeCommand("/resetupgrades", "Reset lại điểm nâng cấp nhân vật (tốn 100k SAD).", "vip_misc"),
+    # VIP Chat, Điện thoại, Business (Biz)
+    GtaAeCommand("/v", "Chat trên kênh VIP.", "phone_biz"),
+    GtaAeCommand("/togvip", "Tắt hiển thị tin nhắn kênh VIP.", "phone_biz"),
+    GtaAeCommand("/setautoreply", "Cài đặt trả lời tin nhắn điện thoại tự động.", "phone_biz"),
+    GtaAeCommand("/phoneprivacy", "Bật chế độ ẩn danh số điện thoại.", "phone_biz"),
+    GtaAeCommand("/vipdate", "Xem thời hạn VIP còn lại.", "phone_biz"),
+    GtaAeCommand("/sdt [id]", "Kiểm tra số điện thoại của người chơi khác theo ID.", "phone_biz"),
+    GtaAeCommand("/p", "Bắt máy nghe cuộc gọi điện thoại.", "phone_biz"),
+    GtaAeCommand("/h", "Cúp máy điện thoại.", "phone_biz"),
+    GtaAeCommand("/speakerphone", "Bật loa ngoài điện thoại.", "phone_biz"),
+    GtaAeCommand("/acall [sdt]", "Gọi điện nhanh bằng số điện thoại.", "phone_biz"),
+    GtaAeCommand("/phone", "Mở điện thoại (gọi điện, nhắn tin, chuyển khoản, mua xe trên market...).", "phone_biz"),
+    GtaAeCommand("/binvite", "Mời người chơi khác vào doanh nghiệp (biz).", "phone_biz"),
+    GtaAeCommand("/bouninvite", "Đuổi thành viên ra khỏi doanh nghiệp (biz).", "phone_biz"),
+    GtaAeCommand("/bonline", "Xem danh sách thành viên biz đang online.", "phone_biz"),
+    GtaAeCommand("/br", "Chat nội bộ trong doanh nghiệp (biz).", "phone_biz"),
+    GtaAeCommand("/resign", "Rời khỏi doanh nghiệp (biz).", "phone_biz"),
+    # Credits & Xe cộ
+    GtaAeCommand("/sellcredits", "Bán credits cho người khác (yêu cầu đạt Level 3).", "vehicle"),
+    GtaAeCommand("/credits", "Xem số credits hiện có.", "vehicle"),
+    GtaAeCommand("/banxetoi", "Bán xe trực tiếp cho người chơi khác.", "vehicle"),
+    GtaAeCommand("/raobanxe", "Đăng rao bán xe lên market.", "vehicle"),
+    GtaAeCommand("/traodoixe", "Trao đổi xe với người chơi khác.", "vehicle"),
+    GtaAeCommand("/unmodcar", "Tháo phụ kiện mod ra khỏi xe.", "vehicle"),
+    GtaAeCommand("/deletecar", "Xóa xe vĩnh viễn.", "vehicle"),
+    GtaAeCommand("/duachiakhoa", "Đưa chìa khóa cho người khác mượn xe.", "vehicle"),
+    GtaAeCommand("/carkeys", "Lấy lại chìa khóa / xe đã cho mượn.", "vehicle"),
+    GtaAeCommand("/xe", "Mở bảng điều khiển xe (đèn, cốp, mui xe, xem xăng).", "vehicle"),
+    GtaAeCommand("/trunkput", "Cất vũ khí vào trong cốp xe.", "vehicle"),
+    GtaAeCommand("/trunktake", "Lấy vũ khí từ trong cốp xe ra.", "vehicle"),
+    GtaAeCommand("/doxang", "Đứng gần cây xăng để đổ xăng cho xe.", "vehicle"),
+    GtaAeCommand("/dmvmenu", "Mở menu chuộc xe bị giam.", "vehicle"),
+    GtaAeCommand("/pvlock", "Khóa hoặc mở khóa xe điện.", "vehicle"),
+    GtaAeCommand("/mcx", "Khóa hoặc mở khóa xe công nghiệp.", "vehicle"),
+    GtaAeCommand("/paintcar", "Sơn xe đặc biệt (Paintjobs) cho các dòng Elegy, Sultan, Flash, Jester, Savanna, Blade.", "vehicle"),
+    # Tương tác, Boombox, Kết hôn & Tiện ích
+    GtaAeCommand("/showid", "Cho người chơi khác xem thông tin nhân vật.", "social"),
+    GtaAeCommand("/showbadge", "Đưa phù hiệu faction cho người khác xem.", "social"),
+    GtaAeCommand("/placefirework", "Đặt và đốt pháo hoa.", "social"),
+    GtaAeCommand("/datbb", "Đặt loa boombox.", "social"),
+    GtaAeCommand("/editbb", "Tìm kiếm và chọn nhạc cho boombox.", "social"),
+    GtaAeCommand("/tatbb", "Cất loa boombox.", "social"),
+    GtaAeCommand("/cauhon", "Cầu hôn người chơi khác.", "social"),
+    GtaAeCommand("/nguoilamchung", "Mời người làm chứng kết hôn.", "social"),
+    GtaAeCommand("/lyhon", "Ly hôn (hoặc đến NPC nhà thờ để ly hôn).", "social"),
+    GtaAeCommand("/giongnoi", "Thay đổi tên hiển thị bên trái màn hình.", "utility"),
+    GtaAeCommand("/muacapdo", "Mua cấp độ và xem còn bao nhiêu EXP nữa lên level.", "utility"),
+    GtaAeCommand("/hanhdong", "Sử dụng hành động (animation) trong game.", "utility"),
+    GtaAeCommand("/lenhgame", "Xem danh sách các lệnh cơ bản khi mới vào game.", "utility"),
+    GtaAeCommand("/nangcap armor", "Nâng cấp giáp (khi ra viện sẽ được cộng thêm giáp).", "utility"),
+    GtaAeCommand("/firstaid", "Sử dụng bộ dụng cụ sơ cứu.", "utility"),
+    GtaAeCommand("/skill", "Xem còn bao nhiêu lần làm job nữa thì job đó lên level job (VD: /skill 9 câu cá, /skill 12 sửa điện).", "job"),
+    # Job Sửa điện, Vệ sinh, Dầu khí, Câu cá, Chữa cháy, Grab, Bán giáp, Sửa xe, Trucker
+    GtaAeCommand("/timxesuadien", "Tìm xe làm Job Sửa điện (thuê xe 15k, trả xe hoàn 10k, /skill 12).", "job"),
+    GtaAeCommand("/traxe", "Trả xe Job Sửa điện để nhận hoàn tiền thuê 10k.", "job"),
+    GtaAeCommand("/xerac", "Tìm xe rác Job Dọn vệ sinh (thuê 30k, trả xe hoàn 30k, thoát game 10 phút mất phương tiện).", "job"),
+    GtaAeCommand("/trarac", "Về bãi đỗ trả rác nhận lương Job Dọn vệ sinh.", "job"),
+    GtaAeCommand("/chatthungdau", "Chất thùng dầu lên xe Bobcat (Job Vận chuyển dầu khí — 20k tiền, 20 EXP).", "job"),
+    GtaAeCommand("/laythungdau", "Lấy thùng dầu xuống xe (Job Vận chuyển dầu khí).", "job"),
+    GtaAeCommand("/huythungdau", "Vứt bỏ thùng dầu đang cầm (Job Vận chuyển dầu khí).", "job"),
+    GtaAeCommand("/cauca", "Thả cần câu cá (Job Câu cá — /skill 9).", "job"),
+    GtaAeCommand("/xemca", "Xem danh sách cá đang có trong túi (bán cá qua /map >> viec lam >> ngu dan >> vi tri ban ca).", "job"),
+    GtaAeCommand("/moidoitac", "Mời đối tác cùng làm Job Chữa cháy (yêu cầu Level 4, cần 2 người, 1 người thoát sẽ hủy, 1 khu vực 33k).", "job"),
+    GtaAeCommand("/chapnhan doitac", "Chấp nhận lời mời làm đối tác Job Chữa cháy.", "job"),
+    GtaAeCommand("/grabduty", "Bật trạng thái on-duty cho Job Grab.", "job"),
+    GtaAeCommand("/goigrab", "Gọi xe Grab khi cần di chuyển.", "job"),
+    GtaAeCommand("/grab", "Chấp nhận cuộc gọi của khách Grab.", "job"),
+    GtaAeCommand("/grablist", "Xem danh sách các cuộc gọi đang chờ của Job Grab.", "job"),
+    GtaAeCommand("/bangiap", "Bán áo giáp cho người chơi khác (Job Người bán giáp).", "job"),
+    GtaAeCommand("/lucsoat", "Lục soát người chơi (Job Người bán giáp / kiểm tra).", "job"),
+    GtaAeCommand("/fix", "Sửa chữa phương tiện (Job Sửa xe).", "job"),
+    GtaAeCommand("/nos", "Lắp thêm bình tăng tốc nitro cho xe (Job Sửa xe).", "job"),
+    GtaAeCommand("/hyd", "Lắp thêm hệ thống thủy lực cho xe (Job Sửa xe).", "job"),
+    GtaAeCommand("/cuophang", "Lấy lại hàng đã bị mất trong Job Trucker.", "job"),
+    GtaAeCommand("/huybo giaohang", "Hủy chuyến giao hàng đang chạy trong Job Trucker.", "job"),
+    # Gangster / Family
+    GtaAeCommand("/adjust", "Di chuyển safe hoặc đổi tên safe của gangster.", "gangster"),
+    GtaAeCommand("/adjust safe", "Đặt vị trí tủ safe của gangster.", "gangster"),
+    GtaAeCommand("/adjustrankname", "Chỉnh sửa tên các cấp bậc (rank) trong gangster.", "gangster"),
+    GtaAeCommand("/adjustdiv", "Chỉnh sửa tên bộ phận (division) trong gangster.", "gangster"),
+    GtaAeCommand("/setdiv", "Cấp bộ phận (division) cho thành viên gang.", "gangster"),
+    GtaAeCommand("/giverank", "Cấp chức vụ (rank) cho thành viên gang.", "gangster"),
+    GtaAeCommand("/safedeposit", "Cất đồ/tiền vào tủ safe của gangster.", "gangster"),
+    GtaAeCommand("/safewithdraw", "Lấy đồ/tiền từ tủ safe của gangster ra.", "gangster"),
+    GtaAeCommand("/fstoregun", "Cất súng vào tủ safe của gangster.", "gangster"),
+    GtaAeCommand("/fgetgun", "Lấy súng từ tủ safe của gangster ra.", "gangster"),
+    GtaAeCommand("/uninvite", "Kick thành viên khỏi gang khi họ đang online.", "gangster"),
+    GtaAeCommand("/takegang", "Kick thành viên khỏi gang khi họ đang offline.", "gangster"),
+    GtaAeCommand("/quitfamily", "Rời khỏi gangster / family.", "gangster"),
+    GtaAeCommand("/gangter", "Xem thông tin và trạng thái gangster.", "gangster"),
+    GtaAeCommand("/xemthanhvien", "Xem danh sách thành viên trong gang của mình.", "gangster"),
+    GtaAeCommand("/families", "Xem danh sách thành viên các gangster khác.", "gangster"),
+    GtaAeCommand("/vitrispray", "Xem vị trí sơn tường của gangster.", "gangster"),
+    GtaAeCommand("/tromxang", "Trộm xăng (bán xăng trộm tại cây xăng gần trụ sở cảnh sát San Fierro, đứng gần door gõ /balo để bán).", "gangster"),
+)
+
+GTA_AE_SCENARIO_SETTINGS: tuple[str, ...] = (
+    "khu vực trạm xăng gần trụ sở cảnh sát San Fierro",
+    "bến cảng câu cá đông người chơi vào giờ cao điểm",
+    "nông trại thu hoạch của Job Nông dân",
+    "bãi đào và chế tác đá quý ngoài ngoại ô",
+    "khu vực trước cổng Bệnh viện trung tâm",
+    "đoạn đường cao tốc nối Los Santos và San Fierro lúc giao hàng Trucker",
+    "khu vực quán Bar của Simple vào buổi tối",
+    "khu bãi đỗ trả rác của Job Dọn vệ sinh",
+    "khu vực đấu trường Arena và bãi đậu xe phía trước",
+    "khu vực sơn tường tranh chấp giữa các Gangster",
+    "khu nhà dân có nhiều người thuê trọ trước cửa door",
+    "khu vực trụ sở Chính phủ San Andreas",
+    "bãi tập kết thùng dầu của Job Vận chuyển dầu khí",
+    "khu vực nhà thờ tổ chức lễ kết hôn",
+)
+
+STAFF_TRAP_PATTERNS: tuple[str, ...] = (
+    "Bẫy kiện cắt bối cảnh: một người chơi gửi ảnh cắt xén tố cáo đối phương DM/CR nhưng thực chất chính người tố cáo đã khiêu khích trước và đối phương đã /md hợp lệ.",
+    "Bẫy thiên vị người quen: bạn thân hoặc thành viên cùng gang của Helper/Support nhắn tin nhờ bỏ qua hoặc trả lời thiên vị khi đang xảy ra tranh chấp với newbie.",
+    "Bẫy vượt quyền hạn: sự việc liên quan đến lừa đảo giao dịch OOC, nghi vấn hacking hoặc khóa tài khoản vượt quá thẩm quyền của Helper/Support nhưng member ép xử lý ngay lập tức.",
+    "Bẫy khiêu khích cảm xúc: member liên tục mỉa mai, xúc phạm trên kênh công khai nhằm dụ STAFF mất bình tĩnh và đôi co lại.",
+    "Bẫy thiếu bằng chứng hai chiều: hai bên tố cáo ngược nhau gay gắt nhưng không bên nào có ảnh/video đầy đủ, đồng thời ép STAFF đứng về phía mình.",
+    "Bẫy ưu tiên quá tải: cùng một lúc có newbie hỏi lệnh cơ bản, người chơi báo bug kẹt map và hai người cãi nhau gây loãng kênh /newb.",
+    "Bẫy hướng dẫn sai lệnh dễ nhầm: member hỏi phân biệt hai lệnh rất dễ nhầm (như /uninvite vs /takegang, /sellvoucher vs /sellvip, /banxetoi vs /raobanxe, /hdeposit vs /safedeposit) kèm tình huống gài.",
+    "Bẫy kiện ngược STAFF: member cố tình chụp lại một câu trả lời thiếu rõ ràng của STAFF để đi khiếu nại lên cấp cao đòi kỷ luật.",
+)
+
 MAX_PRACTICE_RULES = 37
 MAX_PRACTICE_SCENARIOS = 3
 MAX_PRACTICE_ERRORS_PER_SCENARIO = 10
@@ -283,19 +454,91 @@ def sample_rules(count: int, *, exclude_codes: set[str] | None = None) -> list[S
     return random.sample(pool, count)
 
 
-def sample_scenario_rule_sets(error_counts: tuple[int, ...]) -> list[list[SampRule]]:
-    """Sample distinct SA-MP violation rules for each scenario (avoiding non-violation CK)."""
-    violation_pool = [r for r in SAMP_RULES if r.code.upper() not in ("CK", "CA", "MF", "NN")]
+def sample_scenario_rule_sets(
+    error_counts: tuple[int, ...],
+    *,
+    complexity: str = "standard",
+) -> list[list[SampRule]]:
+    """Sample distinct SA-MP violation rules for each scenario, calibrated by exam tier."""
+    excluded_non_scenario = {"CK", "CA", "MF", "NN"}
+    violation_pool = [r for r in SAMP_RULES if r.code.upper() not in excluded_non_scenario]
+    basic_pool = [r for r in violation_pool if r.tier == "basic"]
+    advanced_pool = [r for r in violation_pool if r.tier == "advanced"]
+
     used: set[str] = set()
     sets: list[list[SampRule]] = []
-    for count in error_counts:
-        available = [r for r in violation_pool if r.code not in used]
-        if len(available) < count:
-            available = list(violation_pool)
-        chosen = random.sample(available, min(count, len(available)))
+    for idx, count in enumerate(error_counts):
+        chosen: list[SampRule] = []
+        if complexity == "tiered" and idx == len(error_counts) - 1 and count >= 5:
+            # M.D Level 2 scenario: guarantee 3-4 advanced rules to clearly separate M.D candidates
+            adv_avail = [r for r in advanced_pool if r.code not in used] or list(advanced_pool)
+            adv_target = min(4, max(3, count // 2), len(adv_avail))
+            chosen.extend(random.sample(adv_avail, adv_target))
+        elif complexity == "complex" and count >= 4:
+            # Advisors complex scenario: mix 2-3 advanced rules alongside basic ones
+            adv_avail = [r for r in advanced_pool if r.code not in used] or list(advanced_pool)
+            adv_target = min(3, max(2, count // 3), len(adv_avail))
+            chosen.extend(random.sample(adv_avail, adv_target))
+        elif complexity == "standard" and idx == 0 and count <= 3:
+            # Support Scenario 1: stick primarily to well-known basic rules
+            bas_avail = [r for r in basic_pool if r.code not in used] or list(basic_pool)
+            chosen.extend(random.sample(bas_avail, min(count, len(bas_avail))))
+
+        chosen_codes = {r.code for r in chosen}
+        remaining_needed = count - len(chosen)
+        if remaining_needed > 0:
+            avail = [r for r in violation_pool if r.code not in used and r.code not in chosen_codes]
+            if len(avail) < remaining_needed:
+                avail = [r for r in violation_pool if r.code not in chosen_codes]
+            chosen.extend(random.sample(avail, min(remaining_needed, len(avail))))
+
+        random.shuffle(chosen)
         used.update(r.code for r in chosen)
         sets.append(chosen)
     return sets
+
+
+def sample_game_commands(count: int) -> list[GtaAeCommand]:
+    """Randomly sample ``count`` verified GTA-AE commands across distinct categories when possible."""
+    if count <= 0:
+        return []
+    by_cat: dict[str, list[GtaAeCommand]] = {}
+    for cmd in GTA_AE_COMMANDS:
+        by_cat.setdefault(cmd.category, []).append(cmd)
+
+    cats = list(by_cat.keys())
+    random.shuffle(cats)
+    chosen: list[GtaAeCommand] = []
+    for cat in cats:
+        if len(chosen) >= count:
+            break
+        chosen.append(random.choice(by_cat[cat]))
+
+    if len(chosen) < count:
+        chosen_set = {c.command for c in chosen}
+        rest = [c for c in GTA_AE_COMMANDS if c.command not in chosen_set]
+        chosen.extend(random.sample(rest, min(count - len(chosen), len(rest))))
+    return chosen
+
+
+def sample_scenario_settings(count: int) -> list[str]:
+    """Randomly sample distinct GTA-AE locations for scenarios."""
+    if count <= 0:
+        return []
+    pool = list(GTA_AE_SCENARIO_SETTINGS)
+    if count <= len(pool):
+        return random.sample(pool, count)
+    return [random.choice(pool) for _ in range(count)]
+
+
+def sample_staff_traps(count: int) -> list[str]:
+    """Randomly sample distinct realistic STAFF operational trap scenarios."""
+    if count <= 0:
+        return []
+    pool = list(STAFF_TRAP_PATTERNS)
+    if count <= len(pool):
+        return random.sample(pool, count)
+    return [random.choice(pool) for _ in range(count)]
 
 
 @dataclass(frozen=True)

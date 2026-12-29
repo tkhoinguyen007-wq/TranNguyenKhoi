@@ -576,3 +576,123 @@ async def test_finished_exam_rooms_auto_delete_after_1_hour() -> None:
     assert fresh_done_room.delete.await_count == 0
     assert in_progress_room.delete.await_count == 0
     assert normal_channel.delete.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_package_b_command_bank_tiering_and_teachskill_link(tmp_path) -> None:
+    import json
+    from unittest.mock import patch
+    from src.samp_rules import (
+        GTA_AE_COMMANDS,
+        GTA_AE_SCENARIO_SETTINGS,
+        STAFF_TRAP_PATTERNS,
+        sample_game_commands,
+    )
+
+    assert len(GTA_AE_COMMANDS) >= 100
+    cmd_names = {c.command for c in GTA_AE_COMMANDS}
+    assert {
+        "/skill",
+        "/khoanha",
+        "/setrentable",
+        "/resetupgrades",
+        "/sellcredits",
+        "/paintcar",
+        "/timxesuadien",
+        "/xerac",
+        "/chatthungdau",
+        "/moidoitac",
+        "/grabduty",
+        "/cuophang",
+        "/takegang",
+        "/uninvite",
+        "/tromxang",
+        "/wat",
+        "/dat",
+    }.issubset(cmd_names)
+    assert len(GTA_AE_SCENARIO_SETTINGS) >= 10
+    assert len(STAFF_TRAP_PATTERNS) >= 6
+
+    picked_cmds = sample_game_commands(4)
+    assert len(picked_cmds) == 4
+    assert len({c.command for c in picked_cmds}) == 4
+
+    # M.D tiered scenario 2 must include >= 3 advanced rules
+    md_sets = sample_scenario_rule_sets((3, 7), complexity="tiered")
+    adv_in_th2 = [r for r in md_sets[1] if r.tier == "advanced"]
+    assert len(adv_in_th2) >= 3
+
+    # Verify _generate_exam_content and _grade_exam pass include_skills=True and forward trap_point
+    config = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.1-flash-lite",
+        thinking_level="low",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        event_file=tmp_path / "events.json",
+    )
+    bot = DiscordGeminiBot(config=config, ai_service=GeminiChatService(api_key=None))
+    sup = build_support_exam_config()
+    session = ExamSession(
+        session_id="pkgb1234",
+        user_id=99,
+        user_display="Test_Staff",
+        thread_id=12345,
+        config=sup,
+        asked_rules=sample_rules(4),
+        scenario_rule_sets=sample_scenario_rule_sets((2, 4), complexity="standard"),
+    )
+    captured_calls: list[dict] = []
+
+    gen_resp = json.dumps(
+        {
+            "scenarios": [
+                {"index": 1, "text": "TH1", "expected_codes": [r.code for r in session.scenario_rule_sets[0]]},
+                {"index": 2, "text": "TH2", "expected_codes": [r.code for r in session.scenario_rule_sets[1]]},
+            ],
+            "staff_commands": [
+                {"index": 1, "question": "Dùng lệnh gì để xem số lần làm job lên level?", "answer_key": "/skill"},
+                {"index": 2, "question": "Kick thành viên gang offline dùng lệnh nào?", "answer_key": "/takegang"},
+            ],
+            "staff_cases": [
+                {
+                    "case_index": 1,
+                    "story": "Member gửi ảnh cắt xén tố cáo đối phương.",
+                    "trap_point": "Bẫy kiện cắt bối cảnh — đối phương đã /md hợp lệ.",
+                    "questions": [
+                        {"label": "a", "question": "A?", "rubric": "Kiểm tra bằng chứng"},
+                        {"label": "b", "question": "B?", "rubric": "Phân tích"},
+                        {"label": "c", "question": "C?", "rubric": "Xử lý"},
+                        {"label": "d", "question": "D?", "rubric": "Nhận diện bẫy cắt bối cảnh"},
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    grade_resp = json.dumps(
+        {
+            "rules": [],
+            "scenarios": [],
+            "staff_commands": [{"index": 1, "score_ratio": 1.0}, {"index": 2, "score_ratio": 1.0}],
+            "staff_cases": [],
+            "overall_comment": "OK",
+        }
+    )
+
+    async def fake_stateless(prompt, **kwargs):
+        captured_calls.append({"prompt": prompt, "kwargs": kwargs})
+        return gen_resp if len(captured_calls) == 1 else grade_resp
+
+    with patch.object(bot.ai_service, "generate_stateless", side_effect=fake_stateless):
+        session.generated_content = await bot.exam_manager._generate_exam_content(session)
+        await bot.exam_manager._grade_exam(session)
+
+    assert len(captured_calls) == 2
+    assert captured_calls[0]["kwargs"]["include_skills"] is True
+    assert captured_calls[0]["kwargs"]["include_knowledge"] is False
+    assert captured_calls[1]["kwargs"]["include_skills"] is True
+    assert "Bẫy kiện cắt bối cảnh" in captured_calls[1]["prompt"]

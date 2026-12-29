@@ -24,14 +24,18 @@ from src.samp_rules import (
     SECONDS_PER_SCENARIO_ERROR,
     ComputedExamScore,
     ExamModeConfig,
+    GtaAeCommand,
     SampRule,
     build_advisors_exam_config,
     build_md_exam_config,
     build_practice_exam_config,
     build_support_exam_config,
     compute_exam_score,
+    sample_game_commands,
     sample_rules,
     sample_scenario_rule_sets,
+    sample_scenario_settings,
+    sample_staff_traps,
 )
 from src.utils import split_message
 
@@ -216,11 +220,12 @@ EXAM_GEN_SYSTEM_INSTRUCTION = (
     "2. Với TÌNH HUỐNG LUẬT SA-MP:\n"
     "   - Dùng các nhân vật A, B, C, D... và diễn đạt hành vi vi phạm bằng từ ngữ đời thường/đồng nghĩa/trái nghĩa tự nhiên, "
     "TUYỆT ĐỐI KHÔNG viết lộ mã luật (như DM, MG, CR, RK...) hay tên tiếng Anh trong đoạn văn đề bài.\n"
-    "   - Mỗi tình huống phải chứa ĐẦY ĐỦ và RÕ RÀNG đúng danh sách luật vi phạm được chỉ định, không thừa không thiếu.\n"
+    "   - Đặt tình huống đúng vào bối cảnh địa điểm GTA-AE được chỉ định, và chứa ĐẦY ĐỦ, RÕ RÀNG đúng danh sách luật vi phạm được giao.\n"
     "3. Với NGHIỆP VỤ STAFF (Phần 3):\n"
     "   - TUYỆT ĐỐI KHÔNG sử dụng Nội quy Staff mã S01..S33 hay luật xử phạt CP/checkpoint/BKD.\n"
-    "   - Tập trung hoàn toàn vào tình huống thực tế hỗ trợ người chơi, giữ bình tĩnh, xử lý đúng quy trình, phân quyền và câu gài bẫy thực tế (đặc biệt ý d).\n"
-    "   - Câu hỏi về lệnh game tập trung vào lệnh SA-MP/server phổ biến (/newb, /md, /animlist, /report, /me, /do, /b, /nhiemvu, lệnh hỗ trợ Helper/Support...)."
+    "   - Câu hỏi về lệnh game BẮT BUỘC lấy đúng từ danh sách lệnh thật GTA-AE được cung cấp trong prompt (KHÔNG tự bịa lệnh ngoài danh sách).\n"
+    "   - Tình huống STAFF phải gài bẫy thực tế theo đúng kịch bản bẫy được chỉ định, và ghi rõ `trap_point` (bẫy nằm ở đâu, thí sinh dễ sai điểm nào) để giám khảo chấm thật sắc bén.\n"
+    "4. Nếu có khối [KỸ NĂNG & QUY TẮC BẮT BUỘC] từ /teachskill đi kèm, hãy tuân thủ đồng thời vẫn giữ nguyên cấu trúc JSON hợp lệ."
 )
 
 EXAM_GRADE_SYSTEM_INSTRUCTION = (
@@ -230,9 +235,11 @@ EXAM_GRADE_SYSTEM_INSTRUCTION = (
     "- Phần Luật SA-MP: Đánh giá riêng `english_ok` (nêu đúng tên tiếng Anh hoặc chấp nhận lỗi chính tả nhỏ không đổi nghĩa) "
     "và `definition_ok` (giải thích đúng bản chất luật theo sổ tay GTA-AE). Nếu thí sinh bỏ trống hoặc không trả lời câu đó -> cả 2 đều false.\n"
     "- Phần Tình huống SA-MP: Chỉ liệt kê các mã luật trong `matched_codes` nếu thí sinh thực sự chỉ ra đúng mã luật đó trong bài làm cho tình huống tương ứng (có thể chấp nhận viết tên tiếng Anh đúng của mã đó).\n"
-    "- Phần Nghiệp vụ STAFF: Cho `score_ratio` trong khoảng 0.0 đến 1.0 (0.0 = bỏ trống/sai hẳn; 0.25 = sơ sài; 0.5 = đúng một nửa; 0.75 = khá đầy đủ nhưng thiếu ý gài bẫy; 1.0 = đầy đủ, sắc bén, phát hiện đúng bẫy). "
+    "- Phần Nghiệp vụ STAFF: So khớp câu lệnh với đúng đáp án lệnh thật GTA-AE; với tình huống STAFF, đối chiếu chặt chẽ với `rubric` và `trap_point` (bẫy đã gài) — "
+    "nếu thí sinh dính bẫy hoặc trả lời sơ sài thì trừ điểm rõ ràng và chỉ đích danh cái bẫy họ bị dính trong `note`. "
+    "Cho `score_ratio` từ 0.0 đến 1.0 (0.0 = bỏ trống/sai hẳn; 0.25 = sơ sài/dính bẫy nặng; 0.5 = đúng nửa; 0.75 = khá tốt nhưng chưa xử lý triệt để bẫy; 1.0 = xuất sắc, nhận diện và hóa giải đúng bẫy). "
     "TUYỆT ĐỐI KHÔNG yêu cầu thí sinh trích mã Luật S01..S33 hay CP trong nhận xét.\n"
-    "- Giữ mỗi `note` thật ngắn gọn (1 câu tiếng Việt ≤ 120 ký tự)."
+    "- Giữ mỗi `note` ngắn gọn, đi thẳng vào trọng tâm (1 câu tiếng Việt ≤ 130 ký tự)."
 )
 
 
@@ -541,7 +548,9 @@ class ExamManager:
                     return
 
             asked_rules = sample_rules(config.num_rules)
-            scenario_sets = sample_scenario_rule_sets(config.scenario_error_counts)
+            scenario_sets = sample_scenario_rule_sets(
+                config.scenario_error_counts, complexity=config.scenario_complexity
+            )
 
             session = ExamSession(
                 session_id=uuid.uuid4().hex[:8],
@@ -575,7 +584,7 @@ class ExamManager:
             self._starting_users.discard(interaction.user.id)
 
     async def _generate_exam_content(self, session: ExamSession) -> GeneratedExamContent:
-        """Generate all Part 2 scenarios + Part 3 STAFF tasks in ONE single Gemini JSON call."""
+        """Generate all Part 2 scenarios + Part 3 STAFF tasks in ONE Gemini JSON call using /teachskill + real GTA-AE commands."""
         cfg = session.config
         needs_scenarios = bool(session.scenario_rule_sets)
         needs_staff = cfg.staff_command_count > 0 or bool(cfg.staff_cases)
@@ -587,41 +596,65 @@ class ExamManager:
             "Trả về ĐÚNG 1 đối tượng JSON với cấu trúc:",
             "{",
             '  "scenarios": [{"index": 1, "text": "đoạn văn tình huống dùng A, B, C... KHÔNG viết mã luật", "expected_codes": ["DM", "MG"]}],',
-            '  "staff_commands": [{"index": 1, "question": "câu hỏi lệnh game", "answer_key": "đáp án chuẩn ngắn gọn"}],',
-            '  "staff_cases": [{"case_index": 1, "story": "tình huống nghiệp vụ STAFF thực tế (80-140 từ, có yếu tố gây nhiễu, KHÔNG dùng Luật S01..S33 hay CP)", "questions": [{"label": "a", "question": "...", "rubric": "ý cần đạt"}]}]',
+            '  "staff_commands": [{"index": 1, "question": "câu hỏi lệnh game thực tế GTA-AE", "answer_key": "đáp án chuẩn ngắn gọn"}],',
+            '  "staff_cases": [{"case_index": 1, "story": "tình huống nghiệp vụ STAFF thực tế (80-140 từ, có yếu tố gây nhiễu, KHÔNG dùng Luật S01..S33 hay CP)", "trap_point": "giải thích ngắn cái bẫy được gài trong tình huống/câu hỏi cuối", "questions": [{"label": "a", "question": "...", "rubric": "ý cần đạt"}]}]',
             "}",
             "",
         ]
 
         if needs_scenarios:
+            locations = sample_scenario_settings(len(session.scenario_rule_sets))
             prompt_lines.append("=== YÊU CẦU PHẦN 2: TÌNH HUỐNG LUẬT SA-MP ===")
             complexity_hint = {
-                "complex": "Viết đoạn văn DÀI, ngữ cảnh lộn xộn nhiều nhân vật A/B/C/D/E để kiểm tra kỹ năng đọc hiểu nhanh.",
-                "tiered": "Tình huống 1 ở mức vừa; Tình huống 2 dài, phức tạp và dày lỗi vi phạm.",
-            }.get(cfg.scenario_complexity, "Viết mạch lạc, tự nhiên bằng tiếng Việt.")
+                "complex": (
+                    "Bậc ADVISORS: Viết đoạn văn DÀI, ngữ cảnh lộn xộn nhiều nhân vật A/B/C/D/E. "
+                    "Chèn thêm 1-2 hành động 'mồi nhử' HỢP LỆ (VD: đã dùng /md trước khi bắn hoặc dừng đủ 30 giây sau va chạm) "
+                    "để kiểm tra kỹ năng đọc hiểu nhanh và tránh bắt oan."
+                ),
+                "tiered": (
+                    "Bậc M.D: Tình huống 1 ở mức vừa, rõ mạch; Tình huống 2 dài, dày đặc lỗi đan xen nhiều luật nâng cao để phân hóa trình độ."
+                ),
+            }.get(
+                cfg.scenario_complexity,
+                "Bậc SUPPORT / LUYỆN TẬP: Viết mạch lạc, tự nhiên bằng tiếng Việt, diễn đạt bằng từ đồng nghĩa/đời thường không lộ từ khóa gốc.",
+            )
             prompt_lines.append(complexity_hint)
             for idx, rule_list in enumerate(session.scenario_rule_sets, start=1):
+                loc = locations[idx - 1]
                 codes_desc = "; ".join(
                     f"{r.code} ({r.english}: {r.definition})" for r in rule_list
                 )
                 prompt_lines.append(
-                    f"- Tình huống {idx}: BẮT BUỘC chứa ĐÚNG {len(rule_list)} lỗi vi phạm sau (giữ nguyên expected_codes): {codes_desc}"
+                    f"- Tình huống {idx} (Bối cảnh: {loc}): BẮT BUỘC chứa ĐÚNG {len(rule_list)} lỗi vi phạm sau "
+                    f"(giữ nguyên expected_codes): {codes_desc}"
                 )
         else:
             prompt_lines.append("Để `scenarios`: []")
 
         if needs_staff:
+            picked_cmds: list[GtaAeCommand] = sample_game_commands(cfg.staff_command_count)
+            picked_traps = sample_staff_traps(len(cfg.staff_cases))
             prompt_lines.append("\n=== YÊU CẦU PHẦN 3: NGHIỆP VỤ STAFF ===")
-            prompt_lines.append(
-                f"- Tạo {cfg.staff_command_count} câu hỏi về lệnh game / kiến thức vận dụng SA-MP GTA-AE."
-            )
+            if picked_cmds:
+                cmd_style = (
+                    "Hỏi theo dạng TÌNH HUỐNG VẬN DỤNG thực tế (mô tả nhu cầu người chơi rồi hỏi phải dùng lệnh nào / điều kiện kèm theo là gì)"
+                    if cfg.mode_key == "advisors"
+                    else "Hỏi rõ ràng về công dụng, cách dùng hoặc tình huống áp dụng của đúng lệnh được chỉ định (không tiết lộ tên lệnh nếu đang hỏi ngược 'dùng lệnh gì')"
+                )
+                prompt_lines.append(f"- Tạo ĐÚNG {len(picked_cmds)} câu hỏi lệnh game GTA-AE ({cmd_style}) dựa trên các lệnh thật sau:")
+                for c_i, cmd in enumerate(picked_cmds, start=1):
+                    prompt_lines.append(
+                        f"  + Câu lệnh {c_i}: `{cmd.command}` — {cmd.meaning}"
+                    )
             for c_idx, case_spec in enumerate(cfg.staff_cases, start=1):
+                trap_hint = picked_traps[c_idx - 1]
                 subs_desc = ", ".join(
                     f"ý {q.label}) ({q.points}đ - {q.difficulty})" for q in case_spec.sub_questions
                 )
                 prompt_lines.append(
                     f"- Tình huống STAFF #{c_idx} ({case_spec.title}): gồm các câu hỏi {subs_desc}. "
-                    "TUYỆT ĐỐI KHÔNG dùng mã nội quy S01..S33 hay xử phạt CP/BKD."
+                    f"Kịch bản gài bẫy bắt buộc lồng ghép: {trap_hint} "
+                    "Bắt buộc điền `trap_point` nêu rõ điểm gài bẫy. TUYỆT ĐỐI KHÔNG dùng mã nội quy S01..S33 hay xử phạt CP/BKD."
                 )
         else:
             prompt_lines.append("Để `staff_commands`: [] và `staff_cases`: []")
@@ -630,7 +663,7 @@ class ExamManager:
             "\n".join(prompt_lines),
             system_instruction=EXAM_GEN_SYSTEM_INSTRUCTION,
             include_knowledge=False,
-            include_skills=False,
+            include_skills=True,
         )
         parsed = extract_json_object(raw)
 
@@ -699,6 +732,9 @@ class ExamManager:
                 )
             for c_idx, case_data in enumerate(gen.staff_cases[: len(cfg.staff_cases)], start=1):
                 prompt_parts.append(f"- Tình huống STAFF #{c_idx}: {case_data.get('story', '')}")
+                trap_point = str(case_data.get("trap_point", "")).strip()
+                if trap_point:
+                    prompt_parts.append(f"  * Điểm gài bẫy cần kiểm tra (trap_point): {trap_point}")
                 for q in case_data.get("questions") or []:
                     prompt_parts.append(
                         f"  + Ý {q.get('label', '')}): {q.get('question', '')} | Yêu cầu đạt: {q.get('rubric', '')}"
@@ -709,7 +745,7 @@ class ExamManager:
             "\n".join(prompt_parts),
             system_instruction=EXAM_GRADE_SYSTEM_INSTRUCTION,
             include_knowledge=False,
-            include_skills=False,
+            include_skills=True,
         )
         rubric = extract_json_object(raw)
         expected_codes = [[r.code for r in rlist] for rlist in session.scenario_rule_sets]
