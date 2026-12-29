@@ -45,6 +45,16 @@ SKILL_EXTRACTION_SYSTEM_INSTRUCTION = (
     "Tập trung vào: KHI NÀO áp dụng, CÁCH xử lý/trình bày, và ĐIỀU CẦN TRÁNH để bot làm theo chuẩn xác mỗi khi trả lời hoặc xuất dữ liệu từ /teach."
 )
 
+COMMAND_EXTRACTION_SYSTEM_INSTRUCTION = (
+    "Bạn là công cụ trích xuất danh sách LỆNH GAME SA-MP (server GTA-AE) từ ảnh chụp màn hình, tài liệu hoặc văn bản. "
+    "CHỈ xuất danh sách các lệnh theo ĐÚNG ĐỊNH DẠNG mỗi dòng 1 lệnh:\n"
+    "/tenlenh : mô tả công dụng ngắn gọn bằng tiếng Việt\n"
+    "QUY TẮC BẮT BUỘC:\n"
+    "- Giữ nguyên chính xác cú pháp lệnh bắt đầu bằng dấu `/` (ví dụ `/dt [slot] : tắt từng toy theo thứ tự`, `/nangcap armor : nâng cấp giáp khi ra viện`).\n"
+    "- Bỏ qua hoàn toàn tên người nhắn Discord, ngày giờ, tiêu đề, lời chào, hoặc bình luận ngoài lề.\n"
+    "- Không thêm số thứ tự, không thêm tiêu đề mở đầu hay câu kết luận."
+)
+
 
 def contains_url(text: str) -> bool:
     """Return True if ``text`` contains an http(s) URL."""
@@ -183,6 +193,7 @@ class GeminiChatService:
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         primary_timeout: float | None = DEFAULT_PRIMARY_TIMEOUT_SECONDS,
         knowledge_provider: Callable[[], str] | None = None,
+        command_provider: Callable[[], str] | None = None,
         skill_provider: Callable[[], str] | None = None,
         usage_tracker: GeminiUsageTracker | None = None,
         client: Any | None = None,
@@ -202,6 +213,7 @@ class GeminiChatService:
         self.request_timeout = request_timeout
         self.primary_timeout = primary_timeout
         self.knowledge_provider = knowledge_provider
+        self.command_provider = command_provider
         self.skill_provider = skill_provider
         self.usage_tracker = usage_tracker or GeminiUsageTracker(primary_model=model)
         self._sessions: dict[str, str] = {}
@@ -219,12 +231,16 @@ class GeminiChatService:
         return self._client is not None
 
     def _effective_system_instruction(self) -> str:
-        """Combine base instruction, reference knowledge, and highest-priority behavioral skills last."""
+        """Combine base instruction, knowledge, official/custom commands, and highest-priority skills last."""
         parts = [part.strip() for part in (self.system_instruction,) if part and part.strip()]
         if self.knowledge_provider is not None:
             extra = self.knowledge_provider().strip()
             if extra:
                 parts.append(extra)
+        if self.command_provider is not None:
+            cmds = self.command_provider().strip()
+            if cmds:
+                parts.append(cmds)
         if self.skill_provider is not None:
             skills = self.skill_provider().strip()
             if skills:
@@ -563,6 +579,18 @@ class GeminiChatService:
             raw_input,
             media=media,
             system_instruction=SKILL_EXTRACTION_SYSTEM_INSTRUCTION,
+        )
+
+    async def extract_commands_from_source(
+        self,
+        raw_input: str,
+        media: Sequence[MediaInput] | None = None,
+    ) -> str:
+        """Extract `/command : meaning` lines from screenshots, documents, or free-form text."""
+        return await self.summarize_knowledge_source(
+            raw_input,
+            media=media,
+            system_instruction=COMMAND_EXTRACTION_SYSTEM_INSTRUCTION,
         )
 
     async def summarize_url_knowledge(self, raw_input: str) -> str:

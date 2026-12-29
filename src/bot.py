@@ -64,7 +64,14 @@ from src.events import (
     parse_resign_application,
     parse_staff_roster_names,
 )
-from src.knowledge import KnowledgeStore, SkillStore
+from src.knowledge import (
+    GameCommandStore,
+    KnowledgeStore,
+    SkillStore,
+    normalize_knowledge_scope,
+    parse_command_lines,
+)
+from src.samp_rules import GTA_AE_COMMANDS, GtaAeCommand
 from src.utils import split_message
 
 
@@ -495,6 +502,7 @@ class DiscordGeminiBot(commands.Bot):
         ai_service: GeminiChatService | None = None,
         knowledge_store: KnowledgeStore | None = None,
         skill_store: SkillStore | None = None,
+        command_store: GameCommandStore | None = None,
     ) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
@@ -509,6 +517,11 @@ class DiscordGeminiBot(commands.Bot):
         )
         self.skill_store = skill_store or SkillStore(
             file_path=config.skill_file,
+            gist_id=config.knowledge_gist_id,
+            github_token=config.knowledge_github_token,
+        )
+        self.command_store = command_store or GameCommandStore(
+            file_path=config.command_file,
             gist_id=config.knowledge_gist_id,
             github_token=config.knowledge_github_token,
         )
@@ -538,6 +551,7 @@ class DiscordGeminiBot(commands.Bot):
             fallback_models=config.all_fallback_models,
             primary_timeout=config.primary_timeout,
             knowledge_provider=self.knowledge_store.build_prompt_section,
+            command_provider=self._build_game_commands_prompt_section,
             skill_provider=self.skill_store.build_prompt_section,
             usage_tracker=self.api_usage_tracker,
         )
@@ -546,6 +560,14 @@ class DiscordGeminiBot(commands.Bot):
         self._guild_commands_synced = False
         self._channel_backfilled = False
         self._staff_identities_synced = False
+
+    def get_all_game_commands(self) -> list[GtaAeCommand]:
+        """Return merged GTA-AE commands (built-in + custom overrides/additions - disabled)."""
+        return self.command_store.merged_commands(GTA_AE_COMMANDS)
+
+    def _build_game_commands_prompt_section(self) -> str:
+        """Build official + custom GTA-AE command reference for AI chat."""
+        return self.command_store.build_prompt_section(GTA_AE_COMMANDS)
 
     def get_status(self) -> dict[str, Any]:
         """Return runtime status payload for the HTTP health-check endpoint."""
@@ -565,6 +587,8 @@ class DiscordGeminiBot(commands.Bot):
             "ai_chat_channel_ids": list(self.config.all_ai_chat_channel_ids),
             "knowledge_count": len(self.knowledge_store.list_entries()),
             "skill_count": len(self.skill_store.list_entries()),
+            "custom_command_count": len(self.command_store.list_custom_commands()),
+            "total_command_count": len(self.get_all_game_commands()),
             "cloud_backup": self.knowledge_store.cloud_backup_enabled,
             "cloud_backup_error": self.knowledge_store.last_cloud_error,
         }
@@ -619,9 +643,10 @@ class DiscordGeminiBot(commands.Bot):
         )
 
     async def setup_hook(self) -> None:
-        """Load persisted knowledge, skills, events & API usage, register views, and sync commands."""
+        """Load persisted knowledge, skills, commands, events & API usage, register views, and sync commands."""
         await self.knowledge_store.async_load()
         await self.skill_store.async_load()
+        await self.command_store.async_load()
         await self.event_store.async_load()
         await self.ai_service.usage_tracker.async_load()
 
@@ -833,7 +858,7 @@ class DiscordGeminiBot(commands.Bot):
         author = str(message.author)
         if report_key is not None:
             entry, updated = await self.knowledge_store.upsert(
-                report_key, formatted_content, author=author
+                report_key, formatted_content, author=author, scope="chat"
             )
             return entry, updated
 
@@ -919,6 +944,7 @@ class DiscordGeminiBot(commands.Bot):
         media: Sequence[MediaInput] | None = None,
         text_blocks: Sequence[str] | None = None,
         source_names: Sequence[str] | None = None,
+        scope: str = "all",
     ) -> str:
         """Run add/list/remove knowledge actions shared by slash commands and DM updates."""
         if action == "add":
@@ -973,17 +999,24 @@ class DiscordGeminiBot(commands.Bot):
                         if not cleaned_arg and not has_text_files:
                             return "Không thể trích xuất nội dung từ file/ảnh đính kèm. Vui lòng thử lại sau."
 
-            entry = await self.knowledge_store.add(stored_content, author=author)
+            resolved_scope = normalize_knowledge_scope(scope)
+            entry = await self.knowledge_store.add(
+                stored_content, author=author, scope=resolved_scope
+            )
             self.ai_service.reset_all_sessions()
             total = len(self.knowledge_store.list_entries())
+            scope_note = (
+                "Chỉ Chat AI" if entry.scope == "chat" else "Chat AI + Thi thử (lọc an toàn)"
+            )
             if extracted_ok:
                 action_label = "Đã đọc link" if has_urls and not source_names else "Đã đọc tài liệu"
                 return (
-                    f"{action_label}, cô đọng và lưu kiến thức **#{entry.id}** lên kho (tổng **{total}** mục):\n"
+                    f"{action_label}, cô đọng và lưu kiến thức **#{entry.id}** "
+                    f"[{scope_note}] lên kho (tổng **{total}** mục):\n"
                     f"{entry.content}"
                 )
             return (
-                f"Đã tiếp thu kiến thức **#{entry.id}** (tổng cộng đang nhớ **{total}** mục):\n"
+                f"Đã tiếp thu kiến thức **#{entry.id}** [{scope_note}] (tổng cộng đang nhớ **{total}** mục):\n"
                 f"> {entry.content}"
             )
 
@@ -993,7 +1026,8 @@ class DiscordGeminiBot(commands.Bot):
                 return "Hiện bot chưa được dạy kiến thức bổ sung nào."
             lines = [f"**Kho kiến thức của bot ({len(entries)} mục):**"]
             for entry in entries:
-                lines.append(f"- **#{entry.id}**: {entry.content} *(bởi `{entry.author}`)*")
+                scope_badge = " `[Chỉ Chat]`" if entry.scope == "chat" else ""
+                lines.append(f"- **#{entry.id}**{scope_badge}: {entry.content} *(bởi `{entry.author}`)*")
             return "\n".join(lines)
 
         if action == "remove":
@@ -1012,6 +1046,179 @@ class DiscordGeminiBot(commands.Bot):
             return f"Đã xóa kiến thức **#{removed.id}**: {removed.content}"
 
         return "Lệnh kiến thức không hợp lệ."
+
+    async def _execute_game_command_action(
+        self,
+        action: str,
+        arg: str,
+        *,
+        author: str,
+        category: str = "custom",
+        media: Sequence[MediaInput] | None = None,
+        text_blocks: Sequence[str] | None = None,
+    ) -> str:
+        """Run add/list/remove actions for `/themlenh`, `/dslenh`, and `/xoalenh`."""
+        if action == "add":
+            cleaned_arg = arg.strip()
+            usable_text_blocks = [
+                t for t in (text_blocks or ()) if not t.startswith("[Hệ thống:")
+            ]
+            has_media = bool(media)
+            has_text_files = bool(usable_text_blocks)
+            if not cleaned_arg and not has_media and not has_text_files:
+                return (
+                    "Hãy nhập lệnh theo dạng `/tenlenh : công dụng` (có thể nhập nhiều dòng hoặc ngăn cách bằng `;`) "
+                    "hoặc đính kèm ảnh chụp/file danh sách lệnh."
+                )
+
+            combined_text = cleaned_arg
+            if has_text_files:
+                files_section = "\n".join(usable_text_blocks)
+                combined_text = (
+                    f"{cleaned_arg}\n{files_section}".strip() if cleaned_arg else files_section
+                )
+
+            parsed_items = parse_command_lines(combined_text)
+            used_ai_extract = False
+            if has_media or (not parsed_items and combined_text):
+                if not self.ai_service.is_configured:
+                    if not parsed_items:
+                        return (
+                            "Không đọc được lệnh theo định dạng `/tenlenh : công dụng` "
+                            "và bot chưa cấu hình `GEMINI_API_KEY` để quét ảnh/văn bản tự do."
+                        )
+                else:
+                    try:
+                        extracted = await self.ai_service.extract_commands_from_source(
+                            combined_text, media=media
+                        )
+                        ai_items = parse_command_lines(extracted)
+                        if ai_items:
+                            used_ai_extract = True
+                            # Merge direct parsed text + AI-extracted commands (AI results first, direct text overrides)
+                            merged_pairs: dict[str, tuple[str, str]] = {}
+                            for c, m in ai_items:
+                                merged_pairs[c.lower()] = (c, m)
+                            for c, m in parsed_items:
+                                merged_pairs[c.lower()] = (c, m)
+                            parsed_items = list(merged_pairs.values())
+                    except Exception:
+                        logger.warning("Failed to extract game commands via Gemini", exc_info=True)
+                        if not parsed_items:
+                            return (
+                                "Không thể quét danh sách lệnh từ ảnh/tài liệu đính kèm. "
+                                "Bạn hãy thử gửi ảnh rõ hơn hoặc nhập dạng `/tenlenh : công dụng` nhé."
+                            )
+
+            if not parsed_items:
+                return (
+                    "Không tìm thấy lệnh hợp lệ nào. Hãy nhập theo định dạng:\n"
+                    "`/tenlenh : công dụng của lệnh` *(nhiều lệnh có thể xuống dòng hoặc ngăn bằng `;`)*."
+                )
+
+            try:
+                added, updated = await self.command_store.upsert_many(
+                    parsed_items,
+                    author=author,
+                    category=category or "custom",
+                    base_commands=GTA_AE_COMMANDS,
+                )
+            except ValueError as exc:
+                return str(exc)
+
+            self.ai_service.reset_all_sessions()
+            total_active = len(self.get_all_game_commands())
+            custom_total = len(self.command_store.list_custom_commands())
+            header = (
+                "Đã quét ảnh/tài liệu và cập nhật kho lệnh game"
+                if used_ai_extract
+                else "Đã cập nhật kho lệnh game"
+            )
+            lines = [
+                f"{header} (dùng chung cho **Chat AI** & **`/thithu`** — tổng đang hoạt động: **{total_active}** lệnh, tùy chỉnh: **{custom_total}**):"
+            ]
+            if added:
+                lines.append(f"**Đã thêm mới ({len(added)}):**")
+                for item in added[:25]:
+                    lines.append(f"- `{item.command}` : {item.meaning}")
+                if len(added) > 25:
+                    lines.append(f"- *(...và {len(added) - 25} lệnh khác)*")
+            if updated:
+                lines.append(f"**Đã cập nhật / ghi đè ({len(updated)}):**")
+                for item in updated[:25]:
+                    lines.append(f"- `{item.command}` : {item.meaning}")
+                if len(updated) > 25:
+                    lines.append(f"- *(...và {len(updated) - 25} lệnh khác)*")
+            return "\n".join(lines)
+
+        if action == "list":
+            keyword = arg.strip().lower()
+            active_all = self.get_all_game_commands()
+            custom_list = self.command_store.list_custom_commands()
+            disabled_list = self.command_store.list_disabled_keys()
+
+            if keyword:
+                matches = [
+                    cmd
+                    for cmd in active_all
+                    if keyword in cmd.command.lower()
+                    or keyword in cmd.meaning.lower()
+                    or keyword in cmd.category.lower()
+                ]
+                if not matches:
+                    return f"Không tìm thấy lệnh game nào khớp từ khóa `{arg.strip()}`."
+                lines = [f"**Kết quả tìm lệnh khớp `{arg.strip()}` ({len(matches)} lệnh):**"]
+                for cmd in matches:
+                    lines.append(f"- `{cmd.command}` : {cmd.meaning}")
+                return "\n".join(lines)
+
+            lines = [
+                f"**Kho lệnh game GTA-AE** (Tổng đang dùng: **{len(active_all)}** lệnh · "
+                f"Mặc định sẵn có: **{len(GTA_AE_COMMANDS)}** · Đã thêm/sửa: **{len(custom_list)}** · "
+                f"Đang ẩn: **{len(disabled_list)}**)"
+            ]
+            if not custom_list and not disabled_list:
+                lines.append(
+                    "Hiện chưa có lệnh tùy chỉnh nào. Dùng `/themlenh` để thêm lệnh mới, "
+                    "hoặc `/dslenh bo_loc:<từ khóa>` để tra cứu trong 105+ lệnh mặc định."
+                )
+            else:
+                if custom_list:
+                    lines.append("\n**Các lệnh đã thêm / cập nhật qua `/themlenh`:**")
+                    for item in custom_list:
+                        lines.append(
+                            f"- `{item.command}` : {item.meaning} *(nhóm `{item.category}`, bởi `{item.author}`)*"
+                        )
+                if disabled_list:
+                    lines.append(
+                        f"\n**Các lệnh mặc định đã ẩn ({len(disabled_list)}):** "
+                        + ", ".join(f"`{k}`" for k in disabled_list)
+                    )
+            return "\n".join(lines)
+
+        if action == "remove":
+            cleaned = arg.strip()
+            if not cleaned:
+                return "Hãy nhập tên lệnh cần xóa (vd: `/testcmd` hoặc `testcmd`)."
+            status, display_cmd = await self.command_store.remove_command(
+                cleaned, base_commands=GTA_AE_COMMANDS
+            )
+            if status == "not_found":
+                return f"Không tìm thấy lệnh `{display_cmd}` trong kho lệnh đang hoạt động."
+            self.ai_service.reset_all_sessions()
+            if status == "deleted_custom":
+                return f"Đã xóa lệnh `{display_cmd}` khỏi kho lệnh (cả Chat AI và `/thithu`)."
+            if status == "reverted_builtin":
+                return (
+                    f"Đã xóa bản chỉnh sửa của `{display_cmd}` và khôi phục lại mô tả mặc định ban đầu. "
+                    f"Nếu muốn ẩn hẳn lệnh này khỏi bot, hãy gõ `/xoalenh {display_cmd}` thêm 1 lần nữa."
+                )
+            return (
+                f"Đã ẩn lệnh mặc định `{display_cmd}` khỏi cả **Chat AI** và **`/thithu`** "
+                f"(có thể thêm lại bất cứ lúc nào bằng `/themlenh`)."
+            )
+
+        return "Thao tác quản lý lệnh không hợp lệ."
 
     async def _execute_skill_command(
         self,
@@ -1873,6 +2080,11 @@ class DiscordGeminiBot(commands.Bot):
                 value=f"{len(self.skill_store.list_entries())}/{self.skill_store.max_skills} kỹ năng",
                 inline=True,
             )
+            embed.add_field(
+                name="Lệnh game GTA-AE",
+                value=f"{len(self.get_all_game_commands())} lệnh (+{len(self.command_store.list_custom_commands())} tùy chỉnh)",
+                inline=True,
+            )
             if self.knowledge_store.cloud_backup_enabled:
                 backup_status = (
                     f"Lỗi Gist ({self.knowledge_store.last_cloud_error})"
@@ -1895,11 +2107,19 @@ class DiscordGeminiBot(commands.Bot):
         @app_commands.describe(
             content="Nội dung kiến thức, ghi chú hoặc link trang web công khai (tùy chọn nếu có đính kèm file)",
             file="PDF, Word, Excel, PowerPoint, ảnh, âm thanh, video hoặc file chữ/CSV/JSON/code",
+            pham_vi="Phạm vi sử dụng: mặc định dùng cho cả Chat AI & /thithu (đã lọc an toàn), hoặc Chỉ Chat AI",
+        )
+        @app_commands.choices(
+            pham_vi=[
+                app_commands.Choice(name="Chat AI + Thi thử (mặc định)", value="all"),
+                app_commands.Choice(name="Chỉ Chat AI (không đưa vào /thithu)", value="chat"),
+            ]
         )
         async def teach_command(
             interaction: discord.Interaction,
             content: str = "",
             file: discord.Attachment | None = None,
+            pham_vi: app_commands.Choice[str] | None = None,
         ) -> None:
             if not is_knowledge_manager(interaction.user, self.config):
                 await interaction.response.send_message(
@@ -1934,6 +2154,7 @@ class DiscordGeminiBot(commands.Bot):
                 text_blocks = readable_texts
                 source_names = [file.filename]
 
+            selected_scope = pham_vi.value if pham_vi is not None else "all"
             result = await self._execute_knowledge_command(
                 "add",
                 content,
@@ -1941,6 +2162,7 @@ class DiscordGeminiBot(commands.Bot):
                 media=media,
                 text_blocks=text_blocks,
                 source_names=source_names,
+                scope=selected_scope,
             )
             for chunk in split_message(result):
                 await interaction.followup.send(chunk, ephemeral=True)
@@ -2073,6 +2295,120 @@ class DiscordGeminiBot(commands.Bot):
             await interaction.response.defer(ephemeral=True)
             result = await self._execute_skill_command(
                 "remove", target, author=str(interaction.user)
+            )
+            await interaction.followup.send(result, ephemeral=True)
+
+        @self.tree.command(
+            name="themlenh",
+            description="Thêm hoặc cập nhật lệnh game GTA-AE (dùng chung cho Chat AI & /thithu)",
+        )
+        @app_commands.describe(
+            noi_dung="Nhập `/lenh : công dụng` (nhiều lệnh cách nhau bằng `;` hoặc xuống dòng; tùy chọn nếu có ảnh/file)",
+            file="Ảnh chụp danh sách lệnh hoặc file văn bản/PDF để bot tự đọc và lưu",
+            nhom="Phân nhóm lệnh (tùy chọn)",
+        )
+        @app_commands.choices(
+            nhom=[
+                app_commands.Choice(name="Chung / Tiện ích", value="utility"),
+                app_commands.Choice(name="Job / Nghề nghiệp", value="job"),
+                app_commands.Choice(name="Nhà cửa / Tủ đồ", value="house"),
+                app_commands.Choice(name="Xe cộ / Credits", value="vehicle"),
+                app_commands.Choice(name="Gangster / Family", value="gangster"),
+                app_commands.Choice(name="VIP / Toys / Tài xỉu", value="vip_misc"),
+                app_commands.Choice(name="Điện thoại / Biz", value="phone_biz"),
+                app_commands.Choice(name="Tương tác / Xã hội", value="social"),
+            ]
+        )
+        async def themlenh_command(
+            interaction: discord.Interaction,
+            noi_dung: str = "",
+            file: discord.Attachment | None = None,
+            nhom: app_commands.Choice[str] | None = None,
+        ) -> None:
+            if not is_knowledge_manager(interaction.user, self.config):
+                await interaction.response.send_message(
+                    self._permission_denied_message(), ephemeral=True
+                )
+                return
+
+            if not noi_dung.strip() and file is None:
+                await interaction.response.send_message(
+                    "Hãy nhập lệnh dạng `/tenlenh : công dụng` hoặc đính kèm ảnh chụp danh sách lệnh nhé.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+
+            media: list[MediaInput] = []
+            text_blocks: list[str] = []
+            if file is not None:
+                media, text_blocks = await self._extract_attachments([file], limit=1)
+                readable_texts = [t for t in text_blocks if not t.startswith("[Hệ thống:")]
+                if not media and not readable_texts:
+                    reason = text_blocks[0] if text_blocks else ""
+                    await interaction.followup.send(
+                        "File chưa được hỗ trợ hoặc vượt giới hạn dung lượng."
+                        + (f"\n> {reason}" if reason else ""),
+                        ephemeral=True,
+                    )
+                    return
+                text_blocks = readable_texts
+
+            result = await self._execute_game_command_action(
+                "add",
+                noi_dung,
+                author=str(interaction.user),
+                category=nhom.value if nhom is not None else "custom",
+                media=media,
+                text_blocks=text_blocks,
+            )
+            for chunk in split_message(result):
+                await interaction.followup.send(chunk, ephemeral=True)
+
+        @self.tree.command(
+            name="dslenh",
+            description="Xem các lệnh game đã thêm hoặc tra cứu lệnh trong kho GTA-AE",
+        )
+        @app_commands.describe(
+            bo_loc="Từ khóa tìm nhanh trong toàn bộ lệnh game (bỏ trống để xem các lệnh bạn đã thêm)"
+        )
+        async def dslenh_command(
+            interaction: discord.Interaction,
+            bo_loc: str = "",
+        ) -> None:
+            if not is_knowledge_manager(interaction.user, self.config):
+                await interaction.response.send_message(
+                    self._permission_denied_message(), ephemeral=True
+                )
+                return
+
+            result = await self._execute_game_command_action(
+                "list", bo_loc, author=str(interaction.user)
+            )
+            chunks = split_message(result)
+            await interaction.response.send_message(chunks[0], ephemeral=True)
+            for extra in chunks[1:]:
+                await interaction.followup.send(extra, ephemeral=True)
+
+        @self.tree.command(
+            name="xoalenh",
+            description="Xóa lệnh đã thêm hoặc ẩn lệnh mặc định khỏi Chat AI và /thithu",
+        )
+        @app_commands.describe(lenh="Tên lệnh cần xóa/ẩn (vd: /testcmd hoặc testcmd)")
+        async def xoalenh_command(
+            interaction: discord.Interaction,
+            lenh: str,
+        ) -> None:
+            if not is_knowledge_manager(interaction.user, self.config):
+                await interaction.response.send_message(
+                    self._permission_denied_message(), ephemeral=True
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            result = await self._execute_game_command_action(
+                "remove", lenh, author=str(interaction.user)
             )
             await interaction.followup.send(result, ephemeral=True)
 

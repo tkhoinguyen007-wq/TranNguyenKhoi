@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -498,12 +499,18 @@ def sample_scenario_rule_sets(
     return sets
 
 
-def sample_game_commands(count: int) -> list[GtaAeCommand]:
+def sample_game_commands(
+    count: int,
+    commands: Sequence[GtaAeCommand] | None = None,
+) -> list[GtaAeCommand]:
     """Randomly sample ``count`` verified GTA-AE commands across distinct categories when possible."""
     if count <= 0:
         return []
+    pool = list(commands) if commands is not None else list(GTA_AE_COMMANDS)
+    if not pool:
+        return []
     by_cat: dict[str, list[GtaAeCommand]] = {}
-    for cmd in GTA_AE_COMMANDS:
+    for cmd in pool:
         by_cat.setdefault(cmd.category, []).append(cmd)
 
     cats = list(by_cat.keys())
@@ -516,7 +523,7 @@ def sample_game_commands(count: int) -> list[GtaAeCommand]:
 
     if len(chosen) < count:
         chosen_set = {c.command for c in chosen}
-        rest = [c for c in GTA_AE_COMMANDS if c.command not in chosen_set]
+        rest = [c for c in pool if c.command not in chosen_set]
         chosen.extend(random.sample(rest, min(count - len(chosen), len(rest))))
     return chosen
 

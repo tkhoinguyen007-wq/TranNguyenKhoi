@@ -44,6 +44,7 @@ class BotConfig:
     trusted_knowledge_bots: tuple[str, ...] = ("staff bot#3766", "1572692030079893544")
     knowledge_file: Path = Path("data/knowledge.json")
     skill_file: Path = Path("data/skills.json")
+    command_file: Path = Path("data/commands.json")
     event_file: Path = Path("data/events.json")
     api_usage_file: Path = Path("data/api_usage.json")
     knowledge_gist_id: str | None = None
@@ -275,6 +276,9 @@ class BotConfig:
         skill_file = Path(
             os.getenv("SKILL_FILE", "data/skills.json").strip() or "data/skills.json"
         )
+        command_file = Path(
+            os.getenv("GAME_COMMAND_FILE", "data/commands.json").strip() or "data/commands.json"
+        )
         event_file = Path(
             os.getenv("EVENT_FILE", "data/events.json").strip() or "data/events.json"
         )
@@ -310,6 +314,7 @@ class BotConfig:
             trusted_knowledge_bots=trusted_knowledge_bots,
             knowledge_file=knowledge_file,
             skill_file=skill_file,
+            command_file=command_file,
             event_file=event_file,
             api_usage_file=api_usage_file,
             knowledge_gist_id=knowledge_gist_id,

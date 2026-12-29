@@ -209,6 +209,7 @@ class ExamSession:
     step_done_event: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
     generated_content: GeneratedExamContent | None = None
+    exam_knowledge_context: str = ""
     include_reserve_staff: bool = True
     task: asyncio.Task[Any] | None = None
 
@@ -632,7 +633,14 @@ class ExamManager:
             prompt_lines.append("Để `scenarios`: []")
 
         if needs_staff:
-            picked_cmds: list[GtaAeCommand] = sample_game_commands(cfg.staff_command_count)
+            all_commands = (
+                self.bot.get_all_game_commands()
+                if hasattr(self.bot, "get_all_game_commands")
+                else None
+            )
+            picked_cmds: list[GtaAeCommand] = sample_game_commands(
+                cfg.staff_command_count, commands=all_commands
+            )
             picked_traps = sample_staff_traps(len(cfg.staff_cases))
             prompt_lines.append("\n=== YÊU CẦU PHẦN 3: NGHIỆP VỤ STAFF ===")
             if picked_cmds:
@@ -657,7 +665,21 @@ class ExamManager:
                     "Bắt buộc điền `trap_point` nêu rõ điểm gài bẫy. TUYỆT ĐỐI KHÔNG dùng mã nội quy S01..S33 hay xử phạt CP/BKD."
                 )
         else:
+            picked_cmds = []
             prompt_lines.append("Để `staff_commands`: [] và `staff_cases`: []")
+
+        # Pull a compact, auto-filtered /teach reference block (<=4500 chars) and cache it on the session
+        # so both generation and grading stay fast, safe from internal S01..S33/help tables, and low-TPM.
+        exam_keywords: list[str] = [cfg.mode_key, "job", "lệnh", "staff", "server", "gta-ae"]
+        exam_keywords.extend(cmd.command for cmd in picked_cmds)
+        knowledge_store = getattr(self.bot, "knowledge_store", None)
+        exam_kb = ""
+        if knowledge_store is not None and hasattr(knowledge_store, "build_exam_prompt_section"):
+            exam_kb = knowledge_store.build_exam_prompt_section(keywords=exam_keywords).strip()
+        session.exam_knowledge_context = exam_kb
+        if exam_kb:
+            prompt_lines.append("")
+            prompt_lines.append(exam_kb)
 
         raw = await self.bot.ai_service.generate_stateless(
             "\n".join(prompt_lines),
@@ -740,6 +762,9 @@ class ExamManager:
                         f"  + Ý {q.get('label', '')}): {q.get('question', '')} | Yêu cầu đạt: {q.get('rubric', '')}"
                     )
             prompt_parts.append(f"BÀI LÀM PHẦN 3 CỦA THÍ SINH:\n{staff_answer}\n")
+
+        if session.exam_knowledge_context:
+            prompt_parts.append(session.exam_knowledge_context)
 
         raw = await self.bot.ai_service.generate_stateless(
             "\n".join(prompt_parts),
