@@ -248,3 +248,33 @@ async def test_api_permissions_and_text_command_handling() -> None:
     sent_embed = msg_ok.reply.call_args.kwargs["embed"]
     assert isinstance(sent_embed, discord.Embed)
     assert len(sent_embed.fields) == 3
+
+
+def test_tracker_persists_today_across_restart_and_ignores_stale_day(tmp_path) -> None:
+    usage_file = tmp_path / "api_usage.json"
+    today = datetime(2026, 12, 29, 15, 0, 0, tzinfo=VN_TZ)
+
+    t1 = GeminiUsageTracker("gemini-3.5-flash-lite", file_path=usage_file)
+    t1.record_success(
+        "gemini-3.5-flash-lite", latency_ms=1100.0, tokens=950, now_vn=today, now_mono=10.0
+    )
+    t1.record_success(
+        "gemini-3.5-flash-lite", latency_ms=1300.0, tokens=1050, now_vn=today, now_mono=20.0
+    )
+
+    # Simulate restart on the SAME GMT+7 day -> counters survive!
+    t2 = GeminiUsageTracker("gemini-3.5-flash-lite", file_path=usage_file)
+    t2.load_local(now_vn=today)
+    snap_same = t2.snapshot(now_vn=today, now_mono=50.0)
+    assert snap_same.today_requests == 2
+    assert snap_same.today_success == 2
+    assert snap_same.today_tokens == 2000
+    assert snap_same.avg_latency_ms == pytest.approx(1200.0)
+
+    # Simulate restart on the NEXT GMT+7 day -> stale yesterday data is ignored!
+    tomorrow = datetime(2026, 12, 30, 0, 5, 0, tzinfo=VN_TZ)
+    t3 = GeminiUsageTracker("gemini-3.5-flash-lite", file_path=usage_file)
+    assert t3.load_local(now_vn=tomorrow) is False
+    snap_next = t3.snapshot(now_vn=tomorrow, now_mono=100.0)
+    assert snap_next.today_requests == 0
+    assert snap_next.today_tokens == 0

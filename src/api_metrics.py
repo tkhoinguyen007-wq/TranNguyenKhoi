@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import aiohttp
 import discord
 
 
+logger = logging.getLogger(__name__)
 VN_TZ = timezone(timedelta(hours=7))
 MODEL_PING_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}"
+API_USAGE_GIST_FILENAME = "discord_bot_api_usage.json"
+GIST_API_URL = "https://api.github.com/gists/{gist_id}"
+CLOUD_SAVE_DEBOUNCE_SECONDS = 20.0
 RECENT_429_WINDOW_SECONDS = 60.0
 DEFAULT_COOLDOWN_SECONDS = 60.0
 
@@ -94,12 +102,34 @@ class ApiPingResult:
 
 
 class GeminiUsageTracker:
-    """Thread-safe tracker for Gemini API RPM, TPM, daily GMT+7 RPD/tokens, latency, and cooldown."""
+    """Thread-safe tracker for Gemini API RPM, TPM, daily GMT+7 RPD/tokens, latency, and cooldown.
 
-    def __init__(self, primary_model: str) -> None:
+    Persists only the current GMT+7 day's counters to local JSON and optionally to a tiny
+    (~250 byte) file `discord_bot_api_usage.json` in the shared GitHub Gist so restarts/deploys
+    never wipe today's `/api` statistics.
+    """
+
+    def __init__(
+        self,
+        primary_model: str,
+        *,
+        file_path: Path | str | None = None,
+        gist_id: str | None = None,
+        github_token: str | None = None,
+        cloud_debounce_seconds: float = CLOUD_SAVE_DEBOUNCE_SECONDS,
+    ) -> None:
         self._lock = threading.Lock()
         self._primary_model = primary_model
         self._active_model = primary_model
+        self.file_path = Path(file_path) if file_path is not None else None
+        raw_gist = gist_id.strip().rstrip("/") if gist_id else ""
+        self.gist_id = raw_gist.split("/")[-1] if raw_gist else None
+        self.github_token = github_token.strip() if github_token else None
+        self._cloud_debounce_seconds = max(0.0, float(cloud_debounce_seconds))
+        self._dirty = False
+        self._flush_task: asyncio.Task[Any] | None = None
+        self.last_cloud_error: str | None = None
+
         now_vn = datetime.now(VN_TZ)
         self._day_key = now_vn.strftime("%Y-%m-%d")
         self._window_started_at = now_vn
@@ -112,6 +142,198 @@ class GeminiUsageTracker:
         self._today_429_count = 0
         self._recent_429_at: float | None = None
         self._primary_cooldown_until: float = 0.0
+
+        self.load_local()
+
+    @property
+    def cloud_backup_enabled(self) -> bool:
+        return bool(self.gist_id and self.github_token)
+
+    def _serialize_locked(self) -> dict[str, Any]:
+        return {
+            "day_key": self._day_key,
+            "today_requests": self._today_requests,
+            "today_success": self._today_success,
+            "today_tokens": self._today_tokens,
+            "today_429_count": self._today_429_count,
+            "recent_latencies_ms": [round(x, 1) for x in self._recent_latencies_ms],
+            "window_started_at": self._window_started_at.isoformat(),
+        }
+
+    def _deserialize_locked(self, raw: dict[str, Any], *, now_vn: datetime | None = None) -> bool:
+        dt = datetime.now(VN_TZ) if now_vn is None else now_vn.astimezone(VN_TZ)
+        today_key = dt.strftime("%Y-%m-%d")
+        if str(raw.get("day_key", "")).strip() != today_key:
+            return False
+
+        self._day_key = today_key
+        self._today_requests = max(self._today_requests, int(raw.get("today_requests", 0) or 0))
+        self._today_success = max(self._today_success, int(raw.get("today_success", 0) or 0))
+        self._today_tokens = max(self._today_tokens, int(raw.get("today_tokens", 0) or 0))
+        self._today_429_count = max(self._today_429_count, int(raw.get("today_429_count", 0) or 0))
+
+        latencies = raw.get("recent_latencies_ms") or []
+        if isinstance(latencies, list) and latencies and not self._recent_latencies_ms:
+            for item in latencies[-20:]:
+                try:
+                    self._recent_latencies_ms.append(max(0.0, float(item)))
+                except (TypeError, ValueError):
+                    pass
+
+        raw_start = raw.get("window_started_at")
+        if isinstance(raw_start, str) and raw_start.strip():
+            try:
+                parsed_start = datetime.fromisoformat(raw_start).astimezone(VN_TZ)
+                if parsed_start.strftime("%Y-%m-%d") == today_key and parsed_start < self._window_started_at:
+                    self._window_started_at = parsed_start
+            except ValueError:
+                pass
+        return True
+
+    def _save_local_payload(self, payload: dict[str, Any]) -> None:
+        if self.file_path is None:
+            return
+        try:
+            self.file_path.parent.mkdir(parents=True, exist_ok=True)
+            self.file_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            logger.warning("Failed to write local API usage file %s", self.file_path, exc_info=True)
+
+    def load_local(self, *, now_vn: datetime | None = None) -> bool:
+        """Load today's saved counters from local JSON if it exists and matches today (GMT+7)."""
+        if self.file_path is None or not self.file_path.exists():
+            return False
+        try:
+            raw = json.loads(self.file_path.read_text(encoding="utf-8"))
+        except Exception:
+            logger.warning("Failed to read local API usage file %s", self.file_path, exc_info=True)
+            return False
+        if not isinstance(raw, dict):
+            return False
+        with self._lock:
+            return self._deserialize_locked(raw, now_vn=now_vn)
+
+    async def async_load(self) -> None:
+        """Load local state and pull today's counters from GitHub Gist if configured."""
+        self.load_local()
+        if not self.cloud_backup_enabled:
+            return
+
+        headers = {
+            "Authorization": f"Bearer {self.github_token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "discord-gemini-bot",
+        }
+        url = GIST_API_URL.format(gist_id=self.gist_id)
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
+                ) as resp:
+                    if resp.status != 200:
+                        self.last_cloud_error = f"HTTP {resp.status}"
+                        logger.warning("GitHub Gist API usage load returned HTTP %s", resp.status)
+                        return
+                    data = await resp.json()
+                    self.last_cloud_error = None
+        except Exception as exc:
+            self.last_cloud_error = type(exc).__name__
+            logger.warning("Failed to pull API usage from GitHub Gist", exc_info=True)
+            return
+
+        files = data.get("files") or {}
+        file_obj = files.get(API_USAGE_GIST_FILENAME)
+        if not file_obj or not file_obj.get("content"):
+            return
+
+        try:
+            remote_data = json.loads(file_obj["content"])
+            if isinstance(remote_data, dict):
+                with self._lock:
+                    loaded = self._deserialize_locked(remote_data)
+                    payload = self._serialize_locked()
+                if loaded:
+                    self._save_local_payload(payload)
+                    logger.info(
+                        "Restored today's API usage from GitHub Gist (%d requests, %d tokens)",
+                        payload["today_requests"],
+                        payload["today_tokens"],
+                    )
+        except Exception:
+            logger.warning("Invalid JSON in GitHub Gist API usage backup", exc_info=True)
+
+    async def flush_cloud(self) -> None:
+        """Immediately persist current daily counters to local disk and GitHub Gist if dirty."""
+        with self._lock:
+            if not self._dirty:
+                return
+            self._dirty = False
+            payload = self._serialize_locked()
+
+        self._save_local_payload(payload)
+        if not self.cloud_backup_enabled:
+            return
+
+        headers = {
+            "Authorization": f"Bearer {self.github_token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "discord-gemini-bot",
+        }
+        url = GIST_API_URL.format(gist_id=self.gist_id)
+        body = {
+            "files": {
+                API_USAGE_GIST_FILENAME: {
+                    "content": json.dumps(payload, ensure_ascii=False, indent=2)
+                }
+            }
+        }
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.patch(
+                    url,
+                    headers=headers,
+                    json=body,
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    if resp.status >= 400:
+                        self.last_cloud_error = f"HTTP {resp.status}"
+                        logger.warning("GitHub Gist API usage save returned HTTP %s", resp.status)
+                    else:
+                        self.last_cloud_error = None
+        except Exception as exc:
+            self.last_cloud_error = type(exc).__name__
+            logger.warning("Failed to push API usage backup to GitHub Gist", exc_info=True)
+
+    def _schedule_persist(self) -> None:
+        """Save locally immediately and schedule a debounced async cloud sync if a loop is running."""
+        with self._lock:
+            self._dirty = True
+            payload = self._serialize_locked()
+        self._save_local_payload(payload)
+
+        if not self.cloud_backup_enabled:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._flush_task is not None and not self._flush_task.done():
+            return
+
+        async def _debounced_flush() -> None:
+            try:
+                if self._cloud_debounce_seconds > 0:
+                    await asyncio.sleep(self._cloud_debounce_seconds)
+                await self.flush_cloud()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.warning("Debounced API usage cloud flush failed", exc_info=True)
+
+        self._flush_task = loop.create_task(_debounced_flush())
 
     def _rollover_if_needed_locked(self, now_vn: datetime) -> None:
         day_key = now_vn.strftime("%Y-%m-%d")
@@ -160,6 +382,7 @@ class GeminiUsageTracker:
             self._active_model = model
             if model == self._primary_model:
                 self._primary_cooldown_until = 0.0
+        self._schedule_persist()
 
     def record_error(
         self,
@@ -186,6 +409,7 @@ class GeminiUsageTracker:
             if model == self._primary_model and fallback_model and fallback_model != self._primary_model:
                 self._primary_cooldown_until = mono + max(1.0, cooldown_seconds)
                 self._active_model = fallback_model
+        self._schedule_persist()
 
     def snapshot(
         self,

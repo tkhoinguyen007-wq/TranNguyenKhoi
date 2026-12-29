@@ -26,7 +26,7 @@ from src.ai_service import (
     contains_url,
     extract_urls,
 )
-from src.api_metrics import build_api_status_embed, ping_active_model
+from src.api_metrics import GeminiUsageTracker, build_api_status_embed, ping_active_model
 from src.config import BotConfig
 from src.file_extract import (
     UnsupportedDocumentError,
@@ -513,6 +513,12 @@ class DiscordGeminiBot(commands.Bot):
         self._event_rolling_users: set[int] = set()
         self._event_processing_missions: set[str] = set()
         self._event_supplement_targets: dict[int, str] = {}
+        self.api_usage_tracker = GeminiUsageTracker(
+            primary_model=config.gemini_model,
+            file_path=config.api_usage_file,
+            gist_id=config.knowledge_gist_id,
+            github_token=config.knowledge_github_token,
+        )
         self.ai_service = ai_service or GeminiChatService(
             api_key=config.gemini_api_key,
             model=config.gemini_model,
@@ -523,6 +529,7 @@ class DiscordGeminiBot(commands.Bot):
             primary_timeout=config.primary_timeout,
             knowledge_provider=self.knowledge_store.build_prompt_section,
             skill_provider=self.skill_store.build_prompt_section,
+            usage_tracker=self.api_usage_tracker,
         )
         self.exam_manager = ExamManager(self)
         self._commands_registered = False
@@ -602,10 +609,11 @@ class DiscordGeminiBot(commands.Bot):
         )
 
     async def setup_hook(self) -> None:
-        """Load persisted knowledge, skills & events, register persistent views, and sync commands."""
+        """Load persisted knowledge, skills, events & API usage, register views, and sync commands."""
         await self.knowledge_store.async_load()
         await self.skill_store.async_load()
         await self.event_store.async_load()
+        await self.ai_service.usage_tracker.async_load()
 
         self.add_view(EventPanelView(self))
         self.add_view(ExamPanelView(self))
@@ -629,6 +637,14 @@ class DiscordGeminiBot(commands.Bot):
                 "Slash command sync failed (status=%s); continuing bot startup",
                 getattr(exc, "status", None),
             )
+
+    async def close(self) -> None:
+        """Flush today's API usage counters to Cloud Gist before shutting down."""
+        try:
+            await self.ai_service.usage_tracker.flush_cloud()
+        except Exception:
+            logger.warning("Failed to flush API usage on shutdown", exc_info=True)
+        await super().close()
 
     async def on_ready(self) -> None:
         """Log connection status and set bot presence."""

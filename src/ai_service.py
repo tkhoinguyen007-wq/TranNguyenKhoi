@@ -184,6 +184,7 @@ class GeminiChatService:
         primary_timeout: float | None = DEFAULT_PRIMARY_TIMEOUT_SECONDS,
         knowledge_provider: Callable[[], str] | None = None,
         skill_provider: Callable[[], str] | None = None,
+        usage_tracker: GeminiUsageTracker | None = None,
         client: Any | None = None,
     ) -> None:
         self.model = model
@@ -202,7 +203,7 @@ class GeminiChatService:
         self.primary_timeout = primary_timeout
         self.knowledge_provider = knowledge_provider
         self.skill_provider = skill_provider
-        self.usage_tracker = GeminiUsageTracker(primary_model=model)
+        self.usage_tracker = usage_tracker or GeminiUsageTracker(primary_model=model)
         self._sessions: dict[str, str] = {}
 
         if client is not None:

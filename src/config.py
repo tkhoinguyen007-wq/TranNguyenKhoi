@@ -42,6 +42,7 @@ class BotConfig:
     knowledge_file: Path = Path("data/knowledge.json")
     skill_file: Path = Path("data/skills.json")
     event_file: Path = Path("data/events.json")
+    api_usage_file: Path = Path("data/api_usage.json")
     knowledge_gist_id: str | None = None
     knowledge_github_token: str | None = None
     gemini_display_model: str = "Gemini Helium"
@@ -254,6 +255,9 @@ class BotConfig:
         event_file = Path(
             os.getenv("EVENT_FILE", "data/events.json").strip() or "data/events.json"
         )
+        api_usage_file = Path(
+            os.getenv("API_USAGE_FILE", "data/api_usage.json").strip() or "data/api_usage.json"
+        )
         knowledge_gist_id = os.getenv("KNOWLEDGE_GIST_ID", "").strip() or None
         knowledge_github_token = os.getenv("KNOWLEDGE_GITHUB_TOKEN", "").strip() or None
 
@@ -281,6 +285,7 @@ class BotConfig:
             knowledge_file=knowledge_file,
             skill_file=skill_file,
             event_file=event_file,
+            api_usage_file=api_usage_file,
             knowledge_gist_id=knowledge_gist_id,
             knowledge_github_token=knowledge_github_token,
             gemini_display_model=gemini_display_model,
