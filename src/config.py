@@ -34,6 +34,8 @@ class BotConfig:
     event_result_channel_id: int | None = 1586639651832336516
     event_log_channel_id: int | None = 1583905468873703704
     exam_channel_id: int | None = 1587169679833698396
+    exam_category_id: int | None = 1587539500362367106
+    exam_category_name: str = "PHÒNG MÔ PHỔNG"
     staff_roster_channel_id: int | None = 911559626942742528
     rename_channel_id: int | None = 1094841576049619024
     resign_channel_id: int | None = 867968143207837727
@@ -215,6 +217,18 @@ class BotConfig:
             except ValueError as exc:
                 raise ValueError("EXAM_CHANNEL_ID must be a numeric Discord channel ID.") from exc
 
+        raw_exam_category = os.getenv("EXAM_CATEGORY_ID", "1587539500362367106").strip()
+        exam_category_id: int | None = None
+        if raw_exam_category and raw_exam_category.lower() not in ("none", "off", "0"):
+            try:
+                exam_category_id = int(raw_exam_category)
+            except ValueError as exc:
+                raise ValueError("EXAM_CATEGORY_ID must be a numeric Discord channel ID.") from exc
+
+        exam_category_name = (
+            os.getenv("EXAM_CATEGORY_NAME", "PHÒNG MÔ PHỔNG").strip() or "PHÒNG MÔ PHỔNG"
+        )
+
         raw_staff_roster_channel = os.getenv("STAFF_ROSTER_CHANNEL_ID", "911559626942742528").strip()
         staff_roster_channel_id: int | None = None
         if raw_staff_roster_channel and raw_staff_roster_channel.lower() not in ("none", "off", "0"):
@@ -286,6 +300,8 @@ class BotConfig:
             event_result_channel_id=event_result_channel_id,
             event_log_channel_id=event_log_channel_id,
             exam_channel_id=exam_channel_id,
+            exam_category_id=exam_category_id,
+            exam_category_name=exam_category_name,
             staff_roster_channel_id=staff_roster_channel_id,
             rename_channel_id=rename_channel_id,
             resign_channel_id=resign_channel_id,

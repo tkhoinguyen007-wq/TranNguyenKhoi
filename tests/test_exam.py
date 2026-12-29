@@ -337,20 +337,30 @@ async def test_start_exam_creates_named_private_ticket_channel(tmp_path) -> None
             self.display_name = "[QTV]Khoi"
             self.roles = [FakeRole("Helper")]
 
-    created_channel = SimpleNamespace(id=888001, mention="<#888001>", send=AsyncMock())
+    created_channel = SimpleNamespace(
+        id=888001,
+        mention="<#888001>",
+        topic="Phòng thi Thi thử Support của Tran_Nguyen_Khoi (ID: 555)",
+        send=AsyncMock(),
+    )
     everyone = FakeRole("@everyone", default=True)
     mgr = FakeRole("Manager Department")
     bot_me = FakeUser()
     bot_me.id = 999
+    target_exam_category = SimpleNamespace(id=1587539500362367106, name="PHÒNG MÔ PHỔNG")
+    other_category = SimpleNamespace(id=111, name="Other")
+    open_channels: list = []
     fake_guild = SimpleNamespace(
         default_role=everyone,
         roles=[everyone, mgr],
+        categories=[other_category, target_exam_category],
+        text_channels=open_channels,
         me=bot_me,
         create_text_channel=AsyncMock(return_value=created_channel),
     )
     # Build a MagicMock passing isinstance(..., discord.TextChannel)
     fake_parent_ch = MagicMock(spec=discord.TextChannel)
-    fake_parent_ch.category = SimpleNamespace(id=111)
+    fake_parent_ch.category = other_category
 
     interaction = SimpleNamespace(
         user=FakeUser(),
@@ -366,10 +376,26 @@ async def test_start_exam_creates_named_private_ticket_channel(tmp_path) -> None
     assert fake_guild.create_text_channel.await_count == 1
     call_kwargs = fake_guild.create_text_channel.call_args.kwargs
     assert call_kwargs["name"] == "tran-nguyen-khoi-support"
+    assert call_kwargs["category"] is target_exam_category
     assert call_kwargs["overwrites"][everyone].view_channel is False
     assert call_kwargs["overwrites"][mgr].view_channel is True
     assert interaction.followup.send.await_count == 1
     assert "<#888001>" in interaction.followup.send.call_args.args[0]
+
+    # Even after exam ends (cleared from _active_by_user), if room is still open in guild -> block 2nd room!
+    bot.exam_manager._active_by_user.clear()
+    open_channels.append(created_channel)
+    inter2 = SimpleNamespace(
+        user=FakeUser(),
+        channel=fake_parent_ch,
+        guild=fake_guild,
+        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    await bot.exam_manager.start_exam(inter2, build_support_exam_config())  # type: ignore[arg-type]
+    assert fake_guild.create_text_channel.await_count == 1
+    assert inter2.response.send_message.await_count == 1
+    assert "chỉ được tạo **1 phòng**" in inter2.response.send_message.call_args.args[0]
 
 
 @pytest.mark.asyncio

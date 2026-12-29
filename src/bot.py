@@ -46,6 +46,7 @@ from src.event_views import (
     _update_log_message,
 )
 from src.exam_manager import (
+    CloseExamChannelView,
     ExamIngameNameModal,
     ExamManager,
     ExamPanelView,
@@ -626,6 +627,7 @@ class DiscordGeminiBot(commands.Bot):
 
         self.add_view(EventPanelView(self))
         self.add_view(ExamPanelView(self))
+        self.add_view(CloseExamChannelView(self))
         self.add_dynamic_items(DynamicEventButton)
 
         if not self._commands_registered:

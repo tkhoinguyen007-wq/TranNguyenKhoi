@@ -264,13 +264,68 @@ def _split_embed_text(text: str, max_length: int = 3800) -> list[str]:
     return chunks
 
 
+_ROOM_OWNER_RE = re.compile(r"\(ID:\s*(\d+)\)")
+
+
+def resolve_exam_category(
+    guild: discord.Guild,
+    category_id: int | None,
+    category_name: str = "PHÒNG MÔ PHỔNG",
+) -> discord.CategoryChannel | None:
+    """Find the target category (`PHÒNG MÔ PHỔNG`) by ID first, then by normalized name."""
+    categories = list(getattr(guild, "categories", None) or ())
+    if category_id is not None:
+        for cat in categories:
+            if getattr(cat, "id", None) == category_id:
+                return cat
+        getter = getattr(guild, "get_channel", None)
+        if callable(getter):
+            ch = getter(category_id)
+            if isinstance(ch, discord.CategoryChannel):
+                return ch
+
+    target_norm = unicodedata.normalize("NFKC", (category_name or "")).strip().lower()
+    if target_norm:
+        for cat in categories:
+            cat_norm = unicodedata.normalize("NFKC", (getattr(cat, "name", "") or "")).strip().lower()
+            if cat_norm == target_norm or target_norm in cat_norm:
+                return cat
+    return None
+
+
+def find_existing_exam_channel(
+    guild: discord.Guild,
+    user_id: int,
+) -> discord.TextChannel | None:
+    """Check if the user already has an open exam room in the server (even after exam finish/restart)."""
+    marker = f"(ID: {user_id})"
+    for ch in getattr(guild, "text_channels", None) or ():
+        topic = getattr(ch, "topic", None) or ""
+        if topic.startswith("Phòng thi") and marker in topic:
+            return ch
+    return None
+
+
+def extract_room_owner_id(channel: Any) -> int | None:
+    """Extract the creator's Discord user ID from an exam room's channel topic."""
+    topic = getattr(channel, "topic", None) or ""
+    match = _ROOM_OWNER_RE.search(topic)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
 class ExamManager:
-    """Coordinates private exam threads, anti-cheat answer snapshots, AI gen/grading, and #log-ai."""
+    """Coordinates private exam tickets, anti-cheat answer snapshots, AI gen/grading, and #log-ai."""
 
     def __init__(self, bot: "DiscordGeminiBot") -> None:
         self.bot = bot
         self._active_by_user: dict[int, ExamSession] = {}
         self._active_by_thread: dict[int, ExamSession] = {}
+        self._starting_users: set[int] = set()
 
     @property
     def active_threads(self) -> set[int]:
@@ -321,8 +376,8 @@ class ExamManager:
         existing = self._active_by_user.get(interaction.user.id)
         if existing is not None:
             await interaction.response.send_message(
-                f"Bạn đang có phòng thi mở tại <#{existing.thread_id}>. "
-                "Hãy hoàn thành hoặc bấm **Hủy bài thi** trong phòng đó trước khi mở phòng mới.",
+                f"Mỗi người chỉ được tạo **1 phòng**! Bạn đang có phòng thi mở tại <#{existing.thread_id}>.\n"
+                "Hãy hoàn thành hoặc đóng/xóa phòng cũ trước khi tạo phòng mới.",
                 ephemeral=True,
             )
             return
@@ -336,6 +391,23 @@ class ExamManager:
             )
             return
 
+        existing_room = find_existing_exam_channel(guild, interaction.user.id)
+        if existing_room is not None:
+            await interaction.response.send_message(
+                f"Mỗi người chỉ được tạo **1 phòng**! Bạn vẫn đang có phòng thi tại {existing_room.mention}.\n"
+                "Hãy bấm **Đóng & Xóa phòng thi** ở phòng cũ trước khi mở phòng mới.",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.user.id in self._starting_users:
+            await interaction.response.send_message(
+                "Phòng thi của bạn đang được khởi tạo, vui lòng chờ vài giây...",
+                ephemeral=True,
+            )
+            return
+
+        self._starting_users.add(interaction.user.id)
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         try:
@@ -353,12 +425,21 @@ class ExamManager:
                 display_label, config.mode_key, fallback_id=interaction.user.id
             )
 
+            target_category = (
+                resolve_exam_category(
+                    guild,
+                    self.bot.config.exam_category_id,
+                    self.bot.config.exam_category_name,
+                )
+                or channel.category
+            )
+
             exam_channel: discord.TextChannel | discord.Thread | None = None
             overwrites = build_ticket_overwrites(guild, interaction.user)
             try:
                 exam_channel = await guild.create_text_channel(
                     name=room_name,
-                    category=channel.category,
+                    category=target_category,
                     overwrites=overwrites,
                     topic=f"Phòng thi {config.display_name} của {display_label} (ID: {interaction.user.id})",
                     reason=f"Tạo phòng thi riêng {config.display_name} cho {display_label}",
@@ -420,6 +501,8 @@ class ExamManager:
                 )
             except discord.HTTPException:
                 pass
+        finally:
+            self._starting_users.discard(interaction.user.id)
 
     async def _generate_exam_content(self, session: ExamSession) -> GeneratedExamContent:
         """Generate all Part 2 scenarios + Part 3 STAFF tasks in ONE single Gemini JSON call."""
@@ -1189,9 +1272,9 @@ class ExamPanelView(discord.ui.View):
 
 
 class CloseExamChannelView(discord.ui.View):
-    """Button shown after grading to let candidate or manager cleanly delete the ticket channel."""
+    """Persistent button shown after grading to let candidate or manager delete the ticket room."""
 
-    def __init__(self, bot: "DiscordGeminiBot", owner_user_id: int) -> None:
+    def __init__(self, bot: "DiscordGeminiBot", owner_user_id: int | None = None) -> None:
         super().__init__(timeout=None)
         self.bot = bot
         self.owner_user_id = owner_user_id
@@ -1204,7 +1287,13 @@ class CloseExamChannelView(discord.ui.View):
     async def close_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
-        if interaction.user.id != self.owner_user_id and not self.bot.is_api_manager(
+        channel = interaction.channel
+        resolved_owner = (
+            self.owner_user_id
+            if self.owner_user_id is not None
+            else extract_room_owner_id(channel)
+        )
+        if interaction.user.id != resolved_owner and not self.bot.is_api_manager(
             interaction.user
         ):
             await interaction.response.send_message(
@@ -1212,7 +1301,6 @@ class CloseExamChannelView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        channel = interaction.channel
         await interaction.response.send_message("Đang đóng phòng thi...", ephemeral=True)
         if isinstance(channel, discord.TextChannel):
             try:

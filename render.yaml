@@ -43,6 +43,10 @@ services:
         value: "1583905468873703704"
       - key: EXAM_CHANNEL_ID
         value: "1587169679833698396"
+      - key: EXAM_CATEGORY_ID
+        value: "1587539500362367106"
+      - key: EXAM_CATEGORY_NAME
+        value: PHÒNG MÔ PHỔNG
       - key: STAFF_ROSTER_CHANNEL_ID
         value: "911559626942742528"
       - key: RENAME_CHANNEL_ID
