@@ -13,9 +13,10 @@ from src.config import BotConfig
 from src.exam_manager import (
     ExamManager,
     ExamSession,
+    build_ticket_overwrites,
     can_access_exam_mode,
     extract_json_object,
-    format_exam_panel_embed,
+    format_exam_panel_text,
 )
 from src.samp_rules import (
     MAX_PRACTICE_ERRORS_PER_SCENARIO,
@@ -174,8 +175,38 @@ def test_role_gating_and_json_parser() -> None:
 
     parsed = extract_json_object('```json\n{"rules": [{"code": "DM"}]}\n```')
     assert parsed["rules"][0]["code"] == "DM"
-    embed = format_exam_panel_embed()
-    assert len(embed.fields) == 4
+    panel_text = format_exam_panel_text()
+    assert "LUYỆN TẬP / MÔ PHỎNG BÀI THI" in panel_text
+    assert "1. Bài thi SUPPORT" in panel_text
+    assert "2. Bài thi Manager Department" in panel_text
+    assert "3. Bài thi Advisors" in panel_text
+    assert "4. Luyện tập" in panel_text
+
+    # Verify private ticket channel overwrites hide from @everyone and allow candidate + managers only
+    class FakeRole:
+        def __init__(self, name: str, *, default: bool = False, admin: bool = False) -> None:
+            self.name = name
+            self._default = default
+            self.permissions = SimpleNamespace(administrator=admin, manage_guild=False)
+
+        def is_default(self) -> bool:
+            return self._default
+
+    class FakeMember:
+        def __init__(self, uid: int) -> None:
+            self.id = uid
+
+    everyone_role = FakeRole("@everyone", default=True)
+    mgr_role = FakeRole("Manager Department")
+    normal_role = FakeRole("Member")
+    bot_me = FakeMember(999)
+    candidate_user = FakeMember(123)
+    fake_guild = SimpleNamespace(default_role=everyone_role, roles=[everyone_role, mgr_role, normal_role], me=bot_me)
+    overwrites = build_ticket_overwrites(fake_guild, candidate_user)  # type: ignore[arg-type]
+    assert overwrites[everyone_role].view_channel is False
+    assert overwrites[candidate_user].view_channel is True
+    assert overwrites[mgr_role].view_channel is True
+    assert normal_role not in overwrites
 
 
 @pytest.mark.asyncio

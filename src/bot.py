@@ -45,7 +45,7 @@ from src.event_views import (
     _sync_proof_log_messages,
     _update_log_message,
 )
-from src.exam_manager import ExamManager, ExamPanelView, format_exam_panel_embed
+from src.exam_manager import ExamManager, ExamPanelView, format_exam_panel_text
 from src.events import (
     EventStore,
     format_event_announcement,
@@ -1616,11 +1616,11 @@ class DiscordGeminiBot(commands.Bot):
                 return
 
             await interaction.response.defer(ephemeral=True)
-            embed = format_exam_panel_embed()
+            panel_text = format_exam_panel_text()
             view = ExamPanelView(self)
-            await target_channel.send(embed=embed, view=view)
+            await target_channel.send(content=panel_text, view=view)
             await interaction.followup.send(
-                f"Đã gửi bảng **Hệ thống thi thử & luyện tập SA-MP** (4 nút) vào {target_channel.mention}!",
+                f"Đã gửi bảng **LUYỆN TẬP / MÔ PHỎNG BÀI THI** (4 nút) vào {target_channel.mention}!",
                 ephemeral=True,
             )
 

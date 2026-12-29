@@ -75,51 +75,73 @@ def can_access_exam_mode(
     return False
 
 
-def format_exam_panel_embed() -> discord.Embed:
-    """Render the clean 4-button SA-MP Exam / Practice control panel."""
-    embed = discord.Embed(
-        title="HỆ THỐNG THI THỬ & LUYỆN TẬP LUẬT SA-MP",
-        description=(
-            "Bấm nút bên dưới để mở **phòng thi riêng (Ticket)**.\n"
-            "Bot tự động phát đề, đếm ngược thời gian, chuyển phần và chấm điểm chi tiết sau khi kết thúc."
+def format_exam_panel_text() -> str:
+    """Render the concise plain-text 4-button SA-MP Exam / Practice panel."""
+    return (
+        "**LUYỆN TẬP / MÔ PHỎNG BÀI THI**\n"
+        "1. Bài thi SUPPORT *(có Role Helper)*\n"
+        "2. Bài thi Manager Department *(có Role Support)*\n"
+        "3. Bài thi Advisors *(có Role Support)*\n"
+        "4. Luyện tập"
+    )
+
+
+def _is_management_role(role: Any) -> bool:
+    """Return True if a Discord Role belongs to management/leadership or has admin perms."""
+    perms = getattr(role, "permissions", None)
+    if perms is not None and (
+        getattr(perms, "administrator", False) or getattr(perms, "manage_guild", False)
+    ):
+        return True
+    name = (getattr(role, "name", "") or "").strip().lower()
+    keywords = (
+        "manager department",
+        "quản lí",
+        "quản lý",
+        "ban lãnh đạo",
+        "ban lanh dao",
+        "lãnh đạo",
+        "lanh dao",
+        "owner",
+        "admin",
+        "founder",
+        "director",
+    )
+    return any(kw in name for kw in keywords)
+
+
+def build_ticket_overwrites(
+    guild: discord.Guild,
+    candidate: discord.Member | discord.User,
+) -> dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]:
+    """Build private ticket channel permissions: hidden from @everyone, visible only to candidate & managers."""
+    overwrites: dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite] = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        candidate: discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
         ),
-        color=discord.Color.blurple(),
-    )
-    embed.add_field(
-        name="1. Thi thử Support (Thang 10 điểm)",
-        value=(
-            "• Yêu cầu Role: **Helper**\n"
-            "• Phần 1: 4 câu Luật SA-MP (`1đ`) · Phần 2: 2 Tình huống / 6 lỗi (`3đ`) · Phần 3: 2 lệnh game + 1 TH STAFF 4 ý a-b-c-d (`6đ`)"
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name="2. Thi thử Advisors (Thang 10 điểm)",
-        value=(
-            "• Yêu cầu Role: **Support**\n"
-            "• Phần 1: 6 câu Luật SA-MP (`1.5đ`) · Phần 2: 2 Tình huống phức tạp / 10 lỗi (`3.5đ`) · Phần 3: 2 câu lệnh/kiến thức + 2 TH STAFF (`5đ`)"
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name="3. Thi thử M.D — Manager Department (Thang 10đ + 5đ Dự phòng)",
-        value=(
-            "• Yêu cầu Role: **Support**\n"
-            "• Phần 1: 20 câu Luật SA-MP (`5đ`) · Phần 2: 2 Tình huống / 10 lỗi (`5đ`) · Phần 3 Dự phòng tùy chọn (`5đ`)"
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name="4. Chế độ Luyện tập (Tự do)",
-        value=(
-            "• Tự chỉnh số câu Luật (`0–37`), số Tình huống (`0–3`) và số lỗi vi phạm mỗi tình huống (`1–10`)."
-        ),
-        inline=False,
-    )
-    embed.set_footer(
-        text="Luật SA-MP: Đủ tên Tiếng Anh + Định nghĩa = +0.25đ · Thiếu/sai 1 trong 2 = +0.15đ · Sai cả 2 = 0đ"
-    )
-    return embed
+    }
+    if guild.me is not None:
+        overwrites[guild.me] = discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            manage_channels=True,
+            manage_messages=True,
+        )
+    for role in guild.roles:
+        if role.is_default():
+            continue
+        if _is_management_role(role):
+            overwrites[role] = discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_messages=True,
+            )
+    return overwrites
 
 
 @dataclass
@@ -244,7 +266,8 @@ class ExamManager:
             return
 
         channel = interaction.channel
-        if not isinstance(channel, discord.TextChannel):
+        guild = interaction.guild
+        if not isinstance(channel, discord.TextChannel) or guild is None:
             await interaction.response.send_message(
                 "Chỉ có thể mở phòng thi từ một kênh văn bản trong server.",
                 ephemeral=True,
@@ -256,37 +279,41 @@ class ExamManager:
         # Resolve character name if known from STAFF roster
         char_name = self.bot.event_store.get_user_character(interaction.user.id)
         display_label = char_name or interaction.user.display_name
-        safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", display_label).strip("-")[:24] or str(interaction.user.id)
-        thread_name = f"thi-{config.mode_key}-{safe_slug}"[:90]
+        safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", display_label).strip("-").lower()[:24] or str(interaction.user.id)
+        room_name = f"thi-{config.mode_key}-{safe_slug}"[:90]
 
+        exam_channel: discord.TextChannel | discord.Thread | None = None
+        overwrites = build_ticket_overwrites(guild, interaction.user)
         try:
-            thread = await channel.create_thread(
-                name=thread_name,
-                type=discord.ChannelType.private_thread,
-                auto_archive_duration=60,
-                invitable=False,
-                reason=f"Phòng thi thử {config.display_name} cho {display_label}",
+            exam_channel = await guild.create_text_channel(
+                name=room_name,
+                category=channel.category,
+                overwrites=overwrites,
+                topic=f"Phòng thi {config.display_name} của {display_label} (ID: {interaction.user.id})",
+                reason=f"Tạo phòng thi riêng {config.display_name} cho {display_label}",
             )
         except (discord.Forbidden, discord.HTTPException):
+            logger.warning("Could not create private ticket text channel; falling back to private thread")
             try:
                 thread = await channel.create_thread(
-                    name=thread_name,
-                    type=discord.ChannelType.public_thread,
+                    name=room_name,
+                    type=discord.ChannelType.private_thread,
                     auto_archive_duration=60,
+                    invitable=False,
                     reason=f"Phòng thi thử {config.display_name} cho {display_label}",
                 )
+                try:
+                    await thread.add_user(interaction.user)
+                except discord.HTTPException:
+                    pass
+                exam_channel = thread
             except Exception:
-                logger.exception("Failed to create exam thread")
+                logger.exception("Failed to create private exam ticket channel or private thread")
                 await interaction.followup.send(
-                    "Bot không đủ quyền tạo Thread phòng thi tại kênh này. Hãy kiểm tra quyền **Create Private Threads / Send Messages in Threads**.",
+                    "Bot chưa đủ quyền tạo mục chat riêng. Hãy cấp quyền **Manage Channels** (hoặc **Create Private Threads**) cho bot rồi thử lại nhé.",
                     ephemeral=True,
                 )
                 return
-
-        try:
-            await thread.add_user(interaction.user)
-        except discord.HTTPException:
-            pass
 
         asked_rules = sample_rules(config.num_rules)
         scenario_sets = sample_scenario_rule_sets(config.scenario_error_counts)
@@ -295,21 +322,21 @@ class ExamManager:
             session_id=uuid.uuid4().hex[:8],
             user_id=interaction.user.id,
             user_display=display_label,
-            thread_id=thread.id,
+            thread_id=exam_channel.id,
             config=config,
             asked_rules=asked_rules,
             scenario_rule_sets=scenario_sets,
             include_reserve_staff=not config.staff_is_optional_reserve,
         )
         self._active_by_user[interaction.user.id] = session
-        self._active_by_thread[thread.id] = session
+        self._active_by_thread[exam_channel.id] = session
 
         await interaction.followup.send(
-            f"Đã mở phòng thi **{config.display_name}** cho bạn tại {thread.mention}!",
+            f"Đã mở mục chat riêng **{config.display_name}** (chỉ bạn và Quản lí trở lên thấy) tại {exam_channel.mention}!",
             ephemeral=True,
         )
 
-        session.task = asyncio.create_task(self._run_exam_flow(thread, session))
+        session.task = asyncio.create_task(self._run_exam_flow(exam_channel, session))
 
     async def _generate_exam_content(self, session: ExamSession) -> GeneratedExamContent:
         """Generate all Part 2 scenarios + Part 3 STAFF tasks in ONE single Gemini JSON call."""
@@ -460,7 +487,7 @@ class ExamManager:
 
     async def _wait_for_stage(
         self,
-        thread: discord.Thread,
+        thread: discord.TextChannel | discord.Thread,
         session: ExamSession,
         duration_seconds: int,
     ) -> None:
@@ -492,7 +519,9 @@ class ExamManager:
             except asyncio.TimeoutError:
                 pass
 
-    async def _run_exam_flow(self, thread: discord.Thread, session: ExamSession) -> None:
+    async def _run_exam_flow(
+        self, thread: discord.TextChannel | discord.Thread, session: ExamSession
+    ) -> None:
         """Main lifecycle coroutine for one exam ticket."""
         cfg = session.config
         gen_task: asyncio.Task[GeneratedExamContent] | None = None
@@ -693,10 +722,28 @@ class ExamManager:
             await self._post_exam_result(thread, session, score)
             await self._log_exam_result(session, score)
 
-            try:
-                await thread.edit(locked=True)
-            except discord.HTTPException:
-                pass
+            if isinstance(thread, discord.TextChannel):
+                member = thread.guild.get_member(session.user_id)
+                if member is not None:
+                    try:
+                        await thread.set_permissions(
+                            member,
+                            view_channel=True,
+                            send_messages=False,
+                            read_message_history=True,
+                        )
+                    except discord.HTTPException:
+                        pass
+                close_view = CloseExamChannelView(self.bot, session.user_id)
+                await thread.send(
+                    "Bạn có thể đọc lại nhận xét bên trên. Khi xem xong hãy bấm nút bên dưới để đóng & xóa mục chat này:",
+                    view=close_view,
+                )
+            else:
+                try:
+                    await thread.edit(locked=True)
+                except discord.HTTPException:
+                    pass
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -710,18 +757,25 @@ class ExamManager:
                 gen_task.cancel()
             self._cleanup_session(session)
 
-    async def _handle_cancelled(self, thread: discord.Thread, session: ExamSession) -> None:
+    async def _handle_cancelled(
+        self, thread: discord.TextChannel | discord.Thread, session: ExamSession
+    ) -> None:
         session.accepting_answers = False
         session.current_stage = "done"
         try:
-            await thread.send("Bài thi đã được hủy. Phòng thi sẽ bị khóa lại.")
-            await thread.edit(locked=True, archived=True)
+            if isinstance(thread, discord.TextChannel):
+                await thread.send("Bài thi đã được hủy. Mục chat riêng này sẽ tự động xóa sau **5 giây**...")
+                await asyncio.sleep(5)
+                await thread.delete(reason=f"Hủy bài thi thử {session.session_id}")
+            else:
+                await thread.send("Bài thi đã được hủy. Phòng thi sẽ bị khóa lại.")
+                await thread.edit(locked=True, archived=True)
         except discord.HTTPException:
             pass
 
     async def _post_exam_result(
         self,
-        thread: discord.Thread,
+        thread: discord.TextChannel | discord.Thread,
         session: ExamSession,
         score: ComputedExamScore,
     ) -> None:
@@ -851,14 +905,14 @@ class ExamManager:
 
 
 class ExamPanelView(discord.ui.View):
-    """Persistent 4-button panel for starting SA-MP exams or Practice mode."""
+    """Persistent 4-button panel matching the 1-2-3-4 text menu."""
 
     def __init__(self, bot: "DiscordGeminiBot") -> None:
         super().__init__(timeout=None)
         self.bot = bot
 
     @discord.ui.button(
-        label="Thi thử Support",
+        label="1. Bài thi SUPPORT",
         style=discord.ButtonStyle.primary,
         custom_id="exam_panel:support",
     )
@@ -868,17 +922,7 @@ class ExamPanelView(discord.ui.View):
         await self.bot.exam_manager.start_exam(interaction, build_support_exam_config())
 
     @discord.ui.button(
-        label="Thi thử Advisors",
-        style=discord.ButtonStyle.primary,
-        custom_id="exam_panel:advisors",
-    )
-    async def btn_advisors(
-        self, interaction: discord.Interaction, _button: discord.ui.Button
-    ) -> None:
-        await self.bot.exam_manager.start_exam(interaction, build_advisors_exam_config())
-
-    @discord.ui.button(
-        label="Thi thử M.D",
+        label="2. Bài thi Manager Department",
         style=discord.ButtonStyle.danger,
         custom_id="exam_panel:md",
     )
@@ -888,7 +932,17 @@ class ExamPanelView(discord.ui.View):
         await self.bot.exam_manager.start_exam(interaction, build_md_exam_config())
 
     @discord.ui.button(
-        label="Chế độ Luyện tập",
+        label="3. Bài thi Advisors",
+        style=discord.ButtonStyle.primary,
+        custom_id="exam_panel:advisors",
+    )
+    async def btn_advisors(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self.bot.exam_manager.start_exam(interaction, build_advisors_exam_config())
+
+    @discord.ui.button(
+        label="4. Luyện tập",
         style=discord.ButtonStyle.success,
         custom_id="exam_panel:practice",
     )
@@ -903,6 +957,39 @@ class ExamPanelView(discord.ui.View):
             view=view,
             ephemeral=True,
         )
+
+
+class CloseExamChannelView(discord.ui.View):
+    """Button shown after grading to let candidate or manager cleanly delete the ticket channel."""
+
+    def __init__(self, bot: "DiscordGeminiBot", owner_user_id: int) -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.owner_user_id = owner_user_id
+
+    @discord.ui.button(
+        label="Đóng & Xóa phòng thi",
+        style=discord.ButtonStyle.secondary,
+        custom_id="exam_ticket:close",
+    )
+    async def close_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        if interaction.user.id != self.owner_user_id and not self.bot.is_api_manager(
+            interaction.user
+        ):
+            await interaction.response.send_message(
+                "Chỉ thí sinh hoặc Quản lí mới có quyền đóng phòng thi này.",
+                ephemeral=True,
+            )
+            return
+        channel = interaction.channel
+        await interaction.response.send_message("Đang đóng phòng thi...", ephemeral=True)
+        if isinstance(channel, discord.TextChannel):
+            try:
+                await channel.delete(reason=f"Đóng phòng thi bởi {interaction.user}")
+            except discord.HTTPException:
+                pass
 
 
 class PracticeCustomModal(discord.ui.Modal, title="Tùy chỉnh bài Luyện tập SA-MP"):
