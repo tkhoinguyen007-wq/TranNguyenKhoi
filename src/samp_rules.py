@@ -237,11 +237,79 @@ STAFF_TRAP_PATTERNS: tuple[str, ...] = (
 MAX_PRACTICE_RULES = 37
 MAX_PRACTICE_SCENARIOS = 3
 MAX_PRACTICE_ERRORS_PER_SCENARIO = 10
+MAX_PRACTICE_SUBJECTS = 6
+MIN_PRACTICE_SUBJECTS = 2
 SECONDS_PER_RULE = 60
 SECONDS_PER_SCENARIO_ERROR = 50
 
 RULE_FULL_POINTS = 0.25
 RULE_PARTIAL_POINTS = 0.15
+
+PRACTICE_DIFFICULTY_SPECS: dict[str, dict[str, Any]] = {
+    "easy": {
+        "label": "Dễ",
+        "min_subjects": 2,
+        "max_subjects": 2,
+        "default_subjects": 2,
+        "complexity": "practice_easy",
+        "short_desc": "2 chủ thể · Không trộn lẫn, dễ nhận biết",
+    },
+    "medium": {
+        "label": "Trung bình",
+        "min_subjects": 3,
+        "max_subjects": MAX_PRACTICE_SUBJECTS,
+        "default_subjects": 3,
+        "complexity": "practice_medium",
+        "short_desc": "3–6 chủ thể · Có yếu tố trộn lẫn nhẹ",
+    },
+    "hard": {
+        "label": "Khó",
+        "min_subjects": 5,
+        "max_subjects": MAX_PRACTICE_SUBJECTS,
+        "default_subjects": 5,
+        "complexity": "practice_hard",
+        "short_desc": "5–6 chủ thể · Trộn lẫn nhiều tương tác phức tạp",
+    },
+}
+
+# Consecutive alphabetical subject-label sequences (length >= 6 each)
+SEQUENTIAL_SUBJECT_ALPHABETS: tuple[tuple[str, ...], ...] = (
+    ("A", "B", "C", "D", "E", "F"),
+    ("K", "L", "M", "N", "O", "P"),
+    ("M", "N", "O", "P", "Q", "R"),
+    ("P", "Q", "R", "S", "T", "U"),
+    ("T", "U", "V", "W", "X", "Y"),
+)
+
+
+def normalize_practice_difficulty(raw: str | None) -> str:
+    """Normalize Vietnamese/English practice difficulty into ``'easy' | 'medium' | 'hard'``."""
+    cleaned = (raw or "medium").strip().lower()
+    cleaned = (
+        cleaned.replace("ễ", "e")
+        .replace("ể", "e")
+        .replace("ệ", "e")
+        .replace("é", "e")
+        .replace("è", "e")
+        .replace("ì", "i")
+        .replace("ó", "o")
+        .replace("ò", "o")
+        .replace("đ", "d")
+    )
+    if cleaned in ("de", "easy", "1"):
+        return "easy"
+    if cleaned in ("trung binh", "trung_binh", "tb", "medium", "vua", "2"):
+        return "medium"
+    if cleaned in ("kho", "hard", "3"):
+        return "hard"
+    raise ValueError("Mức độ phải là **Dễ**, **Trung bình** hoặc **Khó**.")
+
+
+def sample_subject_labels(count: int) -> tuple[str, ...]:
+    """Return ``count`` consecutive alphabetical subject labels (e.g. A..E or M..Q)."""
+    clamped = max(MIN_PRACTICE_SUBJECTS, min(MAX_PRACTICE_SUBJECTS, int(count)))
+    seq = random.choice(SEQUENTIAL_SUBJECT_ALPHABETS)
+    return seq[:clamped]
 
 
 @dataclass(frozen=True)
@@ -284,6 +352,8 @@ class ExamModeConfig:
     staff_cases: tuple[StaffCaseSpec, ...]
     staff_seconds: int
     staff_is_optional_reserve: bool = False  # True for M.D Part 3
+    practice_difficulty: str | None = None  # "easy" | "medium" | "hard"
+    scenario_subject_count: int | None = None  # 2..6 for practice scenarios
 
     @property
     def max_rule_points(self) -> float:
@@ -408,8 +478,11 @@ def build_practice_exam_config(
     num_rules: int,
     num_scenarios: int,
     errors_per_scenario: int,
+    *,
+    difficulty: str = "medium",
+    subject_count: int | None = None,
 ) -> ExamModeConfig:
-    """Custom practice exam validated against bounds (0..37 rules, 0..3 scenarios, 1..10 errors)."""
+    """Custom practice exam validated against bounds, difficulty, and subject count (2..6)."""
     if not (0 <= num_rules <= MAX_PRACTICE_RULES):
         raise ValueError(f"Số câu luật phải từ 0 đến {MAX_PRACTICE_RULES}.")
     if not (0 <= num_scenarios <= MAX_PRACTICE_SCENARIOS):
@@ -421,11 +494,42 @@ def build_practice_exam_config(
             f"Số lỗi vi phạm mỗi tình huống phải từ 1 đến {MAX_PRACTICE_ERRORS_PER_SCENARIO}."
         )
 
+    norm_diff = normalize_practice_difficulty(difficulty)
+    spec = PRACTICE_DIFFICULTY_SPECS[norm_diff]
+    min_sub = int(spec["min_subjects"])
+    max_sub = int(spec["max_subjects"])
+    resolved_subjects = int(spec["default_subjects"]) if subject_count is None else int(subject_count)
+
+    if num_scenarios > 0:
+        if not (MIN_PRACTICE_SUBJECTS <= resolved_subjects <= MAX_PRACTICE_SUBJECTS):
+            raise ValueError(
+                f"Số lượng chủ thể phải từ {MIN_PRACTICE_SUBJECTS} đến {MAX_PRACTICE_SUBJECTS}."
+            )
+        if not (min_sub <= resolved_subjects <= max_sub):
+            if norm_diff == "easy":
+                raise ValueError(
+                    "Mức độ **Dễ** mặc định là **2 chủ thể** (không trộn lẫn). "
+                    "Muốn tăng số chủ thể hãy chọn mức **Trung bình (3–6)** hoặc **Khó (5–6)**."
+                )
+            if norm_diff == "medium":
+                raise ValueError(
+                    f"Mức độ **Trung bình** yêu cầu trên 2 chủ thể (**{min_sub} đến {max_sub} chủ thể**)."
+                )
+            raise ValueError(
+                f"Mức độ **Khó** yêu cầu trên 4 chủ thể (**{min_sub} đến {max_sub} chủ thể**)."
+            )
+
     scenario_counts = tuple([errors_per_scenario] * num_scenarios)
     scenario_secs = sum(scenario_counts) * SECONDS_PER_SCENARIO_ERROR if num_scenarios > 0 else 0
+    diff_label = str(spec["label"])
+    display = (
+        f"Luyện tập ({diff_label} · {resolved_subjects} chủ thể)"
+        if num_scenarios > 0
+        else "Luyện tập (Ôn Luật)"
+    )
     return ExamModeConfig(
         mode_key="practice",
-        display_name="Luyện tập",
+        display_name=display,
         required_roles=(),
         num_rules=num_rules,
         rule_seconds=num_rules * SECONDS_PER_RULE,
@@ -433,12 +537,14 @@ def build_practice_exam_config(
         scenario_error_counts=scenario_counts,
         points_per_scenario_error=0.5,
         scenario_seconds=scenario_secs,
-        scenario_complexity="standard",
+        scenario_complexity=str(spec["complexity"]),
         staff_command_count=0,
         points_per_staff_command=0.0,
         staff_cases=(),
         staff_seconds=0,
         staff_is_optional_reserve=False,
+        practice_difficulty=norm_diff,
+        scenario_subject_count=resolved_subjects if num_scenarios > 0 else None,
     )
 
 
@@ -470,16 +576,23 @@ def sample_scenario_rule_sets(
     sets: list[list[SampRule]] = []
     for idx, count in enumerate(error_counts):
         chosen: list[SampRule] = []
-        if complexity == "tiered" and idx == len(error_counts) - 1 and count >= 5:
-            # M.D Level 2 scenario: guarantee 3-4 advanced rules to clearly separate M.D candidates
+        if complexity in ("tiered", "practice_hard") and (
+            complexity == "practice_hard" or (idx == len(error_counts) - 1 and count >= 5)
+        ):
+            # M.D Level 2 / Practice Hard: guarantee 3-4 advanced rules when error count allows
+            if count >= 4:
+                adv_avail = [r for r in advanced_pool if r.code not in used] or list(advanced_pool)
+                adv_target = min(4, max(2, count // 2), len(adv_avail))
+                chosen.extend(random.sample(adv_avail, adv_target))
+        elif complexity in ("complex", "practice_medium") and count >= 3:
+            # Advisors / Practice Medium: mix 1-3 advanced rules alongside basic ones
             adv_avail = [r for r in advanced_pool if r.code not in used] or list(advanced_pool)
-            adv_target = min(4, max(3, count // 2), len(adv_avail))
+            adv_target = min(3, max(1, count // 3), len(adv_avail))
             chosen.extend(random.sample(adv_avail, adv_target))
-        elif complexity == "complex" and count >= 4:
-            # Advisors complex scenario: mix 2-3 advanced rules alongside basic ones
-            adv_avail = [r for r in advanced_pool if r.code not in used] or list(advanced_pool)
-            adv_target = min(3, max(2, count // 3), len(adv_avail))
-            chosen.extend(random.sample(adv_avail, adv_target))
+        elif complexity == "practice_easy":
+            # Practice Easy: stick to well-known basic rules for clear recognition
+            bas_avail = [r for r in basic_pool if r.code not in used] or list(basic_pool)
+            chosen.extend(random.sample(bas_avail, min(count, len(bas_avail))))
         elif complexity == "standard" and idx == 0 and count <= 3:
             # Support Scenario 1: stick primarily to well-known basic rules
             bas_avail = [r for r in basic_pool if r.code not in used] or list(basic_pool)

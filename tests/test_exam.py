@@ -720,3 +720,113 @@ def test_format_readable_scenario_text_splits_beats_and_bolds_characters() -> No
     assert "SA-MP" in formatted
     assert "GTA-**A****E**" not in formatted
 
+    # Dynamic sequential labels (M, N, O, P, Q) are bolded properly too
+    mnopq_text = "Tại bến cảng, M gọi N ra hỗ trợ trong khi O lái xe tông P rồi Q bắn trả."
+    formatted_mn = format_readable_scenario_text(
+        mnopq_text, subject_labels=("M", "N", "O", "P", "Q")
+    )
+    for ch in ("M", "N", "O", "P", "Q"):
+        assert f"**{ch}**" in formatted_mn
+
+
+@pytest.mark.asyncio
+async def test_practice_difficulty_subjects_and_sequential_labels(tmp_path) -> None:
+    import json
+    from unittest.mock import patch
+
+    from src.exam_manager import PracticeChooserView
+    from src.samp_rules import normalize_practice_difficulty, sample_subject_labels
+
+    # Difficulty normalization
+    assert normalize_practice_difficulty("Dễ") == "easy"
+    assert normalize_practice_difficulty("trung bình") == "medium"
+    assert normalize_practice_difficulty("Khó") == "hard"
+    with pytest.raises(ValueError):
+        normalize_practice_difficulty("sieu_kho")
+
+    # Consecutive alphabetical labels (2..6)
+    for n in (2, 3, 4, 5, 6):
+        seq = sample_subject_labels(n)
+        assert len(seq) == n
+        for i in range(len(seq) - 1):
+            assert ord(seq[i + 1]) == ord(seq[i]) + 1
+
+    # Easy = strictly 2 subjects (no mixing)
+    easy_cfg = build_practice_exam_config(5, 1, 4, difficulty="easy")
+    assert easy_cfg.scenario_subject_count == 2
+    assert easy_cfg.scenario_complexity == "practice_easy"
+    with pytest.raises(ValueError):
+        build_practice_exam_config(5, 1, 4, difficulty="easy", subject_count=3)
+
+    # Medium = 3..6 subjects (light mixing)
+    med_cfg = build_practice_exam_config(5, 1, 4, difficulty="medium", subject_count=4)
+    assert med_cfg.scenario_subject_count == 4
+    assert med_cfg.scenario_complexity == "practice_medium"
+    with pytest.raises(ValueError):
+        build_practice_exam_config(5, 1, 4, difficulty="medium", subject_count=2)
+
+    # Hard = 5..6 subjects (heavy mixing)
+    hard_cfg = build_practice_exam_config(5, 1, 5, difficulty="hard", subject_count=6)
+    assert hard_cfg.scenario_subject_count == 6
+    assert hard_cfg.scenario_complexity == "practice_hard"
+    with pytest.raises(ValueError):
+        build_practice_exam_config(5, 1, 5, difficulty="hard", subject_count=4)
+    with pytest.raises(ValueError):
+        build_practice_exam_config(5, 1, 5, difficulty="hard", subject_count=7)
+
+    # PracticeChooserView dynamic dropdown sync
+    cfg_bot = BotConfig(
+        discord_token="dummy",
+        gemini_api_key=None,
+        gemini_model="gemini-3.5-flash-lite",
+        fallback_model="gemini-3.1-flash-lite",
+        thinking_level="low",
+        system_instruction="Be helpful.",
+        guild_id=None,
+        port=8080,
+        event_file=tmp_path / "events.json",
+    )
+    bot = DiscordGeminiBot(config=cfg_bot, ai_service=GeminiChatService(api_key=None))
+    view = PracticeChooserView(bot)
+    assert view.selected_difficulty == "medium"
+    assert view.selected_subjects == 3
+    view.set_difficulty("easy")
+    assert view.selected_subjects == 2
+    assert [opt.value for opt in view.subject_select.options] == ["2"]
+    view.set_difficulty("hard")
+    assert view.selected_subjects == 5
+    assert [opt.value for opt in view.subject_select.options] == ["5", "6"]
+    view.set_subject_count(6)
+    assert view.selected_subjects == 6
+
+    # Prompt generation includes exact subject labels & heavy mixing instructions
+    session = ExamSession(
+        session_id="prac555",
+        user_id=77,
+        user_display="Test_Practice",
+        thread_id=55555,
+        config=hard_cfg,
+        asked_rules=sample_rules(5),
+        scenario_rule_sets=sample_scenario_rule_sets((5,), complexity=hard_cfg.scenario_complexity),
+        scenario_subject_labels=[("M", "N", "O", "P", "Q", "R")],
+    )
+    captured_prompt: list[str] = []
+
+    async def fake_gen(prompt: str, **kwargs) -> str:
+        captured_prompt.append(prompt)
+        return json.dumps(
+            {
+                "scenarios": [{"index": 1, "text": "M, N, O, P, Q, R...", "expected_codes": []}],
+                "staff_commands": [],
+                "staff_cases": [],
+            }
+        )
+
+    with patch.object(bot.ai_service, "generate_exam_json", side_effect=fake_gen):
+        await bot.exam_manager._generate_exam_content(session)
+
+    assert len(captured_prompt) == 1
+    assert "TRỘN LẪN NHIỀU" in captured_prompt[0]
+    assert "M, N, O, P, Q, R" in captured_prompt[0]
+
+

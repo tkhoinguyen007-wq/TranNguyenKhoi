@@ -20,6 +20,9 @@ from src.samp_rules import (
     MAX_PRACTICE_ERRORS_PER_SCENARIO,
     MAX_PRACTICE_RULES,
     MAX_PRACTICE_SCENARIOS,
+    MAX_PRACTICE_SUBJECTS,
+    MIN_PRACTICE_SUBJECTS,
+    PRACTICE_DIFFICULTY_SPECS,
     RULES_BY_CODE,
     SECONDS_PER_SCENARIO_ERROR,
     ComputedExamScore,
@@ -31,11 +34,13 @@ from src.samp_rules import (
     build_practice_exam_config,
     build_support_exam_config,
     compute_exam_score,
+    normalize_practice_difficulty,
     sample_game_commands,
     sample_rules,
     sample_scenario_rule_sets,
     sample_scenario_settings,
     sample_staff_traps,
+    sample_subject_labels,
 )
 from src.utils import split_message
 
@@ -199,6 +204,7 @@ class ExamSession:
     config: ExamModeConfig
     asked_rules: list[SampRule]
     scenario_rule_sets: list[list[SampRule]]
+    scenario_subject_labels: list[tuple[str, ...]] = field(default_factory=list)
     started_at: datetime = field(default_factory=lambda: datetime.now(VN_TZ))
     accepting_answers: bool = False
     current_stage: str = "init"  # "rules" | "scenarios" | "staff" | "done"
@@ -256,6 +262,7 @@ def format_readable_scenario_text(
     *,
     bold_characters: bool = True,
     numbered_beats: bool = True,
+    subject_labels: tuple[str, ...] | list[str] | None = None,
 ) -> str:
     """Break dense scenario prose into airy, scannable blockquote beats with bolded characters."""
     cleaned = (raw_text or "").replace("\r\n", "\n").strip()
@@ -287,9 +294,19 @@ def format_readable_scenario_text(
         if buf:
             beats.append(buf)
 
+    if subject_labels:
+        escaped = "|".join(re.escape(lbl.strip()) for lbl in subject_labels if lbl and lbl.strip())
+        char_re = (
+            re.compile(rf"(?<![\w/*`\-])({escaped})(?![\w/*`\-])")
+            if escaped
+            else _CHAR_LABEL_RE
+        )
+    else:
+        char_re = _CHAR_LABEL_RE
+
     formatted_beats: list[str] = []
     for idx, beat in enumerate(beats, start=1):
-        display_beat = _CHAR_LABEL_RE.sub(r"**\1**", beat) if bold_characters else beat
+        display_beat = char_re.sub(r"**\1**", beat) if bold_characters else beat
         if numbered_beats and len(beats) > 1:
             formatted_beats.append(f"> **[{idx}]** {display_beat}")
         else:
@@ -605,6 +622,11 @@ class ExamManager:
             scenario_sets = sample_scenario_rule_sets(
                 config.scenario_error_counts, complexity=config.scenario_complexity
             )
+            subject_label_sets = (
+                [sample_subject_labels(config.scenario_subject_count) for _ in scenario_sets]
+                if config.scenario_subject_count is not None
+                else []
+            )
 
             session = ExamSession(
                 session_id=uuid.uuid4().hex[:8],
@@ -614,6 +636,7 @@ class ExamManager:
                 config=config,
                 asked_rules=asked_rules,
                 scenario_rule_sets=scenario_sets,
+                scenario_subject_labels=subject_label_sets,
                 include_reserve_staff=not config.staff_is_optional_reserve,
             )
             self._active_by_user[interaction.user.id] = session
@@ -668,6 +691,20 @@ class ExamManager:
                 "tiered": (
                     "Bậc M.D: Tình huống 1 ở mức vừa, rõ mạch; Tình huống 2 dài, dày đặc lỗi đan xen nhiều luật nâng cao để phân hóa trình độ."
                 ),
+                "practice_easy": (
+                    "LUYỆN TẬP MỨC DỄ (2 chủ thể, KHÔNG trộn lẫn): Viết tình huống mạch lạc, rõ ràng, tách bạch từng hành vi vi phạm "
+                    "theo trình tự thời gian tuyến tính giữa đúng 2 chủ thể được chỉ định. TUYỆT ĐỐI KHÔNG trộn lẫn tương tác chéo hay gây nhiễu phức tạp, "
+                    "giúp thí sinh dễ nhận biết ai vi phạm lỗi gì."
+                ),
+                "practice_medium": (
+                    "LUYỆN TẬP MỨC TRUNG BÌNH (trên 2 chủ thể, TRỘN LẪN NHẸ): Có yếu tố trộn lẫn tương tác ở mức vừa phải giữa các chủ thể được chỉ định — "
+                    "các hành động xen kẽ và có liên kết qua lại giữa các nhân vật (có thể kèm 1 hành động hợp lệ nhẹ) để thí sinh cần đọc kỹ mới tách đúng từng lỗi."
+                ),
+                "practice_hard": (
+                    "LUYỆN TẬP MỨC KHÓ (trên 4 chủ thể, TRỘN LẪN NHIỀU): Có yếu tố TRỘN LẪN NHIỀU trong cùng 1 tình huống — "
+                    "tất cả các chủ thể tương tác chồng chéo, đảo vai người vi phạm và nạn nhân liên tục, nhiều lỗi đan xen trong cùng một chuỗi sự kiện hỗn loạn "
+                    "kèm 1-2 hành động 'mồi nhử' HỢP LỆ (VD: đã /md trước khi bắn hoặc dừng đủ 30 giây sau va chạm) để thử thách khả năng phân tích sâu."
+                ),
             }.get(
                 cfg.scenario_complexity,
                 "Bậc SUPPORT / LUYỆN TẬP: Viết mạch lạc, tự nhiên bằng tiếng Việt, diễn đạt bằng từ đồng nghĩa/đời thường không lộ từ khóa gốc.",
@@ -678,8 +715,19 @@ class ExamManager:
                 codes_desc = "; ".join(
                     f"{r.code} ({r.english}: {r.definition})" for r in rule_list
                 )
+                subj_labels = (
+                    session.scenario_subject_labels[idx - 1]
+                    if idx - 1 < len(session.scenario_subject_labels)
+                    else ()
+                )
+                subj_clause = (
+                    f" | BẮT BUỘC dùng ĐÚNG {len(subj_labels)} chủ thể theo quy luật chữ cái: {', '.join(subj_labels)} "
+                    f"(không tự đặt tên hay chữ cái khác ngoài {', '.join(subj_labels)})"
+                    if subj_labels
+                    else ""
+                )
                 prompt_lines.append(
-                    f"- Tình huống {idx} (Bối cảnh: {loc}): BẮT BUỘC chứa ĐÚNG {len(rule_list)} lỗi vi phạm sau "
+                    f"- Tình huống {idx} (Bối cảnh: {loc}{subj_clause}): BẮT BUỘC chứa ĐÚNG {len(rule_list)} lỗi vi phạm sau "
                     f"(giữ nguyên expected_codes): {codes_desc}"
                 )
         else:
@@ -1022,17 +1070,23 @@ class ExamManager:
                     end_unix = int(time.time()) + sc_seconds
                     before_count = len(session.stage_answers["scenarios"])
 
+                    subj_labels = (
+                        session.scenario_subject_labels[idx - 1]
+                        if idx - 1 < len(session.scenario_subject_labels)
+                        else None
+                    )
                     formatted_story = format_readable_scenario_text(
                         sc.get("text", ""),
                         bold_characters=True,
                         numbered_beats=True,
+                        subject_labels=subj_labels,
                     )
                     sc_points = round(err_cnt * cfg.points_per_scenario_error, 2)
                     part2_desc = (
                         f"### 📖 DIỄN BIẾN TÌNH HUỐNG {idx}/{total_scenarios}\n\n"
                         f"{formatted_story}"
                     )
-                    part2_fields = [
+                    part2_fields: list[tuple[str, str, bool]] = [
                         (
                             "🎯 Gợi ý lỗi vi phạm",
                             f"Có **`{err_cnt}` lỗi vi phạm** luật SA-MP\n*(Mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**)*",
@@ -1043,12 +1097,23 @@ class ExamManager:
                             f"**{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s`)\nHết giờ <t:{end_unix}:R>",
                             True,
                         ),
+                    ]
+                    if subj_labels and cfg.practice_difficulty in PRACTICE_DIFFICULTY_SPECS:
+                        diff_info = PRACTICE_DIFFICULTY_SPECS[cfg.practice_difficulty]
+                        part2_fields.append(
+                            (
+                                "👥 Chủ thể & Mức độ",
+                                f"**{len(subj_labels)} chủ thể** (`{', '.join(subj_labels)}`)\nMức độ: **{diff_info['label']}**",
+                                True,
+                            )
+                        )
+                    part2_fields.append(
                         (
                             "📝 Cách trả lời",
-                            "Ghi rõ **nhân vật + mã luật** vi phạm tương ứng",
+                            "Ghi rõ **chủ thể + mã luật** vi phạm tương ứng",
                             False,
-                        ),
-                    ]
+                        )
+                    )
                     step_view_p2 = ExamStepView(self, session, label="✅ DONE sớm")
                     msg_p2 = await self._send_exam_embeds(
                         thread,
@@ -1511,9 +1576,7 @@ class ExamPanelView(discord.ui.View):
     ) -> None:
         view = PracticeChooserView(self.bot)
         await interaction.response.send_message(
-            "**CHẾ ĐỘ LUYỆN TẬP LUẬT SA-MP**\n"
-            "Bạn muốn chọn chế độ luyện tập nào?\n"
-            f"-# Có thể tùy chỉnh tối đa **{MAX_PRACTICE_RULES} luật SA-MP**, **{MAX_PRACTICE_SCENARIOS} tình huống** và **{MAX_PRACTICE_ERRORS_PER_SCENARIO} lỗi vi phạm/tình huống**.",
+            view.render_summary_text(),
             view=view,
             ephemeral=True,
         )
@@ -1558,40 +1621,74 @@ class CloseExamChannelView(discord.ui.View):
 
 
 class PracticeCustomModal(discord.ui.Modal, title="Tùy chỉnh bài Luyện tập SA-MP"):
-    """Modal letting the user freely pick rules (0-37), scenarios (0-3), and errors/scenario (1-10)."""
+    """Modal letting the user freely pick rules, scenarios, errors, difficulty, and subjects (2..6)."""
 
-    rules_input = discord.ui.TextInput(
-        label=f"Số câu Luật SA-MP (0 - {MAX_PRACTICE_RULES})",
-        placeholder="VD: 5 (nhập 0 nếu chỉ muốn làm tình huống)",
-        default="5",
-        required=True,
-        max_length=2,
-    )
-    scenarios_input = discord.ui.TextInput(
-        label=f"Số câu Tình huống (0 - {MAX_PRACTICE_SCENARIOS})",
-        placeholder="VD: 1 (nhập 0 nếu chỉ muốn ôn luật)",
-        default="1",
-        required=True,
-        max_length=1,
-    )
-    errors_input = discord.ui.TextInput(
-        label=f"Số lỗi vi phạm mỗi tình huống (1 - {MAX_PRACTICE_ERRORS_PER_SCENARIO})",
-        placeholder="VD: 4 (bỏ qua nếu Số tình huống = 0)",
-        default="4",
-        required=True,
-        max_length=2,
-    )
-
-    def __init__(self, bot: "DiscordGeminiBot") -> None:
+    def __init__(
+        self,
+        bot: "DiscordGeminiBot",
+        *,
+        default_difficulty: str = "medium",
+        default_subjects: int = 3,
+    ) -> None:
         super().__init__()
         self.bot = bot
+        diff_label = PRACTICE_DIFFICULTY_SPECS.get(default_difficulty, PRACTICE_DIFFICULTY_SPECS["medium"])["label"]
+
+        self.rules_input = discord.ui.TextInput(
+            label=f"Số câu Luật SA-MP (0 - {MAX_PRACTICE_RULES})",
+            placeholder="VD: 5 (nhập 0 nếu chỉ muốn làm tình huống)",
+            default="5",
+            required=True,
+            max_length=2,
+        )
+        self.scenarios_input = discord.ui.TextInput(
+            label=f"Số câu Tình huống (0 - {MAX_PRACTICE_SCENARIOS})",
+            placeholder="VD: 1 (nhập 0 nếu chỉ muốn ôn luật)",
+            default="1",
+            required=True,
+            max_length=1,
+        )
+        self.errors_input = discord.ui.TextInput(
+            label=f"Số lỗi vi phạm mỗi tình huống (1 - {MAX_PRACTICE_ERRORS_PER_SCENARIO})",
+            placeholder="VD: 4 (bỏ qua nếu Số tình huống = 0)",
+            default="4",
+            required=True,
+            max_length=2,
+        )
+        self.difficulty_input = discord.ui.TextInput(
+            label="Mức độ (Dễ / Trung bình / Khó)",
+            placeholder="Dễ (2 chủ thể) | Trung bình (3-6) | Khó (5-6)",
+            default=str(diff_label),
+            required=True,
+            max_length=15,
+        )
+        self.subjects_input = discord.ui.TextInput(
+            label=f"Số lượng chủ thể ({MIN_PRACTICE_SUBJECTS} - {MAX_PRACTICE_SUBJECTS})",
+            placeholder="Dễ: 2 | Trung bình: 3-6 | Khó: 5-6",
+            default=str(default_subjects),
+            required=True,
+            max_length=1,
+        )
+        self.add_item(self.rules_input)
+        self.add_item(self.scenarios_input)
+        self.add_item(self.errors_input)
+        self.add_item(self.difficulty_input)
+        self.add_item(self.subjects_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         try:
             num_rules = int(self.rules_input.value.strip())
             num_scenarios = int(self.scenarios_input.value.strip())
             errors_per = int(self.errors_input.value.strip()) if num_scenarios > 0 else 1
-            cfg = build_practice_exam_config(num_rules, num_scenarios, errors_per)
+            norm_diff = normalize_practice_difficulty(self.difficulty_input.value)
+            subjects = int(self.subjects_input.value.strip()) if num_scenarios > 0 else None
+            cfg = build_practice_exam_config(
+                num_rules,
+                num_scenarios,
+                errors_per,
+                difficulty=norm_diff,
+                subject_count=subjects,
+            )
         except ValueError as exc:
             await interaction.response.send_message(f"Thông số chưa hợp lệ: {exc}", ephemeral=True)
             return
@@ -1599,30 +1696,181 @@ class PracticeCustomModal(discord.ui.Modal, title="Tùy chỉnh bài Luyện t�
         await self.bot.exam_manager.start_exam(interaction, cfg)
 
 
+class PracticeDifficultySelect(discord.ui.Select):
+    """Dropdown selecting practice difficulty (Dễ / Trung bình / Khó)."""
+
+    def __init__(self, selected: str = "medium") -> None:
+        options = [
+            discord.SelectOption(
+                label="Mức độ: Dễ",
+                value="easy",
+                description="Mặc định 2 chủ thể · Không trộn lẫn, dễ nhận biết",
+                emoji="🟢",
+                default=(selected == "easy"),
+            ),
+            discord.SelectOption(
+                label="Mức độ: Trung bình",
+                value="medium",
+                description="3–6 chủ thể · Có yếu tố trộn lẫn nhẹ giữa các chủ thể",
+                emoji="🟡",
+                default=(selected == "medium"),
+            ),
+            discord.SelectOption(
+                label="Mức độ: Khó",
+                value="hard",
+                description="5–6 chủ thể · Trộn lẫn nhiều tương tác phức tạp",
+                emoji="🔴",
+                default=(selected == "hard"),
+            ),
+        ]
+        super().__init__(
+            placeholder="Chọn mức độ tình huống (Dễ / Trung bình / Khó)...",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if isinstance(view, PracticeChooserView):
+            view.set_difficulty(self.values[0])
+            await interaction.response.edit_message(content=view.render_summary_text(), view=view)
+
+
+class PracticeSubjectSelect(discord.ui.Select):
+    """Dropdown selecting number of subjects allowed for the active difficulty."""
+
+    def __init__(self, difficulty: str = "medium", selected: int = 3) -> None:
+        super().__init__(
+            placeholder="Chọn số lượng chủ thể (2 - 6)...",
+            min_values=1,
+            max_values=1,
+            options=self._build_options(difficulty, selected),
+            row=1,
+        )
+
+    @staticmethod
+    def _build_options(difficulty: str, selected: int) -> list[discord.SelectOption]:
+        spec = PRACTICE_DIFFICULTY_SPECS.get(difficulty, PRACTICE_DIFFICULTY_SPECS["medium"])
+        min_s = int(spec["min_subjects"])
+        max_s = int(spec["max_subjects"])
+        sample_hint = {
+            2: "VD: A, B hoặc M, N",
+            3: "VD: A, B, C hoặc M, N, O",
+            4: "VD: A, B, C, D hoặc M, N, O, P",
+            5: "VD: A, B, C, D, E hoặc M, N, O, P, Q",
+            6: "VD: A, B, C, D, E, F hoặc M, N, O, P, Q, R",
+        }
+        opts: list[discord.SelectOption] = []
+        for n in range(min_s, max_s + 1):
+            label = f"{n} chủ thể" + (" (Mặc định cho Dễ)" if difficulty == "easy" else "")
+            opts.append(
+                discord.SelectOption(
+                    label=label,
+                    value=str(n),
+                    description=sample_hint.get(n, f"{n} chủ thể xếp theo chữ cái liên tiếp"),
+                    emoji="👥",
+                    default=(n == selected),
+                )
+            )
+        return opts
+
+    def sync_options(self, difficulty: str, selected: int) -> None:
+        self.options = self._build_options(difficulty, selected)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if isinstance(view, PracticeChooserView):
+            view.set_subject_count(int(self.values[0]))
+            await interaction.response.edit_message(content=view.render_summary_text(), view=view)
+
+
 class PracticeChooserView(discord.ui.View):
-    """Ephemeral chooser shown when clicking 'Chế độ Luyện tập'."""
+    """Ephemeral chooser shown when clicking '4. Luyện tập' with Difficulty + Subject selectors."""
 
     def __init__(self, bot: "DiscordGeminiBot") -> None:
         super().__init__(timeout=180)
         self.bot = bot
+        self.selected_difficulty: str = "medium"
+        self.selected_subjects: int = int(PRACTICE_DIFFICULTY_SPECS["medium"]["default_subjects"])
+        self.difficulty_select = PracticeDifficultySelect(self.selected_difficulty)
+        self.subject_select = PracticeSubjectSelect(self.selected_difficulty, self.selected_subjects)
+        self.add_item(self.difficulty_select)
+        self.add_item(self.subject_select)
 
-    @discord.ui.button(label="Ôn nhanh (5 luật + 1 TH / 4 lỗi)", style=discord.ButtonStyle.primary)
+    def set_difficulty(self, difficulty: str) -> None:
+        norm = normalize_practice_difficulty(difficulty)
+        self.selected_difficulty = norm
+        spec = PRACTICE_DIFFICULTY_SPECS[norm]
+        min_s = int(spec["min_subjects"])
+        max_s = int(spec["max_subjects"])
+        if not (min_s <= self.selected_subjects <= max_s):
+            self.selected_subjects = int(spec["default_subjects"])
+        for opt in self.difficulty_select.options:
+            opt.default = opt.value == norm
+        self.subject_select.sync_options(norm, self.selected_subjects)
+
+    def set_subject_count(self, count: int) -> None:
+        spec = PRACTICE_DIFFICULTY_SPECS[self.selected_difficulty]
+        min_s = int(spec["min_subjects"])
+        max_s = int(spec["max_subjects"])
+        self.selected_subjects = max(min_s, min(max_s, int(count)))
+        self.subject_select.sync_options(self.selected_difficulty, self.selected_subjects)
+
+    def render_summary_text(self) -> str:
+        spec = PRACTICE_DIFFICULTY_SPECS[self.selected_difficulty]
+        return (
+            "**CHẾ ĐỘ LUYỆN TẬP LUẬT SA-MP**\n"
+            f"• **Mức độ đang chọn:** **{spec['label']}** *({spec['short_desc']})*\n"
+            f"• **Số lượng chủ thể:** **`{self.selected_subjects}` chủ thể** *(xếp theo dãy chữ cái liên tiếp VD: A–F, M–R...)*\n\n"
+            "Chọn **Mức độ** & **Số chủ thể** ở 2 menu bên dưới, sau đó bấm chế độ luyện tập bạn muốn:\n"
+            f"-# Tùy chỉnh tối đa **{MAX_PRACTICE_RULES} luật SA-MP**, **{MAX_PRACTICE_SCENARIOS} tình huống**, **{MAX_PRACTICE_ERRORS_PER_SCENARIO} lỗi/tình huống** và **{MAX_PRACTICE_SUBJECTS} chủ thể**."
+        )
+
+    @discord.ui.button(
+        label="Ôn nhanh (5 luật + 1 TH / 4 lỗi)",
+        style=discord.ButtonStyle.primary,
+        row=2,
+    )
     async def preset_quick(
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
         await self.bot.exam_manager.start_exam(
-            interaction, build_practice_exam_config(5, 1, 4)
+            interaction,
+            build_practice_exam_config(
+                5,
+                1,
+                4,
+                difficulty=self.selected_difficulty,
+                subject_count=self.selected_subjects,
+            ),
         )
 
-    @discord.ui.button(label="Ôn chuẩn (10 luật + 2 TH / 5 lỗi)", style=discord.ButtonStyle.primary)
+    @discord.ui.button(
+        label="Ôn chuẩn (10 luật + 2 TH / 5 lỗi)",
+        style=discord.ButtonStyle.primary,
+        row=2,
+    )
     async def preset_standard(
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
         await self.bot.exam_manager.start_exam(
-            interaction, build_practice_exam_config(10, 2, 5)
+            interaction,
+            build_practice_exam_config(
+                10,
+                2,
+                5,
+                difficulty=self.selected_difficulty,
+                subject_count=self.selected_subjects,
+            ),
         )
 
-    @discord.ui.button(label="Chỉ ôn Luật (10 câu)", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(
+        label="Chỉ ôn Luật (10 câu)",
+        style=discord.ButtonStyle.secondary,
+        row=3,
+    )
     async def preset_rules_only(
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
@@ -1630,11 +1878,21 @@ class PracticeChooserView(discord.ui.View):
             interaction, build_practice_exam_config(10, 0, 1)
         )
 
-    @discord.ui.button(label="Tùy chỉnh số câu (Max 37 luật / 3 TH)", style=discord.ButtonStyle.success)
+    @discord.ui.button(
+        label="Tùy chỉnh số câu (Max 37 luật / 3 TH)",
+        style=discord.ButtonStyle.success,
+        row=3,
+    )
     async def custom_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button
     ) -> None:
-        await interaction.response.send_modal(PracticeCustomModal(self.bot))
+        await interaction.response.send_modal(
+            PracticeCustomModal(
+                self.bot,
+                default_difficulty=self.selected_difficulty,
+                default_subjects=self.selected_subjects,
+            )
+        )
 
 
 class ExamStepView(discord.ui.View):
