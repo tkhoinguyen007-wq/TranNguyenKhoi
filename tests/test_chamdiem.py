@@ -261,3 +261,57 @@ async def test_grade_channel_conversation_end_to_end_and_command_registered(tmp_
 
     with pytest.raises(ValueError, match="chưa có đủ đoạn chat"):
         await grade_channel_conversation(bot, SimpleNamespace(id=1, topic="", history=_empty_history))
+
+
+@pytest.mark.asyncio
+async def test_hybrid_openai_exam_engine_fallback_chain() -> None:
+    from src.ai_service import GeminiChatService
+
+    # 1. OpenAI primary (gpt-6-luna) succeeds and receives /teachskill instructions
+    svc = GeminiChatService(
+        api_key=None,
+        openai_api_key="sk-test-key",
+        openai_exam_model="gpt-6-luna",
+        openai_exam_fallback_model="gpt-5.4-mini",
+        skill_provider=lambda: "[SKILL #4: Không dùng S01..S33]",
+        client=SimpleNamespace(),
+    )
+    assert svc.openai_exam_enabled is True
+    assert svc.openai_exam_models == ("gpt-6-luna", "gpt-5.4-mini")
+
+    seen_calls: list[tuple[str, str]] = []
+
+    async def _fake_openai_primary(model_name: str, prompt: str, sys_inst: str) -> str:
+        seen_calls.append((model_name, sys_inst))
+        return '{"ok": "luna"}'
+
+    svc._call_openai_chat_json = AsyncMock(side_effect=_fake_openai_primary)  # type: ignore[method-assign]
+    svc.generate_stateless = AsyncMock(return_value='{"ok": "gemini"}')  # type: ignore[method-assign]
+
+    out1 = await svc.generate_exam_json("prompt", system_instruction="SYS", include_skills=True)
+    assert out1 == '{"ok": "luna"}'
+    assert seen_calls[0][0] == "gpt-6-luna"
+    assert "Không dùng S01..S33" in seen_calls[0][1]
+    svc.generate_stateless.assert_not_awaited()
+
+    # 2. gpt-6-luna fails (429) -> falls back to gpt-5.4-mini
+    models_tried: list[str] = []
+
+    async def _fake_openai_second(model_name: str, prompt: str, sys_inst: str) -> str:
+        models_tried.append(model_name)
+        if model_name == "gpt-6-luna":
+            raise RuntimeError("OpenAI HTTP 429")
+        return '{"ok": "mini"}'
+
+    svc._call_openai_chat_json = AsyncMock(side_effect=_fake_openai_second)  # type: ignore[method-assign]
+    out2 = await svc.generate_exam_json("prompt", system_instruction="SYS", include_skills=True)
+    assert out2 == '{"ok": "mini"}'
+    assert models_tried == ["gpt-6-luna", "gpt-5.4-mini"]
+    svc.generate_stateless.assert_not_awaited()
+
+    # 3. Both OpenAI models fail -> seamlessly falls back to Gemini
+    svc._call_openai_chat_json = AsyncMock(side_effect=RuntimeError("OpenAI quota exceeded"))  # type: ignore[method-assign]
+    out3 = await svc.generate_exam_json("prompt", system_instruction="SYS", include_skills=True)
+    assert out3 == '{"ok": "gemini"}'
+    svc.generate_stateless.assert_awaited_once()
+

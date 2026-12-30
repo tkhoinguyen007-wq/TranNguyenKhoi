@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import aiohttp
 from google import genai
 
 from src.api_metrics import (
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
 DEFAULT_PRIMARY_TIMEOUT_SECONDS = 15.0
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_OPENAI_EXAM_TIMEOUT_SECONDS = 45.0
 DEFAULT_IMAGE_PROMPT = "Hãy xem và mô tả chi tiết hình ảnh này."
 DEFAULT_DOCUMENT_PROMPT = "Hãy đọc và tóm tắt nội dung tài liệu này."
 DEFAULT_AUDIO_PROMPT = "Hãy nghe và tóm tắt nội dung đoạn âm thanh này (ghi lại lời nói nếu có)."
@@ -197,6 +200,11 @@ class GeminiChatService:
         skill_provider: Callable[[], str] | None = None,
         usage_tracker: GeminiUsageTracker | None = None,
         client: Any | None = None,
+        openai_api_key: str | None = None,
+        openai_exam_model: str = "gpt-6-luna",
+        openai_exam_fallback_model: str | None = "gpt-5.4-mini",
+        openai_base_url: str = DEFAULT_OPENAI_BASE_URL,
+        openai_exam_timeout: float = DEFAULT_OPENAI_EXAM_TIMEOUT_SECONDS,
     ) -> None:
         self.model = model
         self.system_instruction = system_instruction
@@ -217,6 +225,12 @@ class GeminiChatService:
         self.skill_provider = skill_provider
         self.usage_tracker = usage_tracker or GeminiUsageTracker(primary_model=model)
         self._sessions: dict[str, str] = {}
+        self.openai_api_key = openai_api_key.strip() if openai_api_key else None
+        self.openai_exam_models: tuple[str, ...] = _parse_model_list(
+            openai_exam_model, openai_exam_fallback_model
+        )
+        self.openai_base_url = (openai_base_url or DEFAULT_OPENAI_BASE_URL).strip().rstrip("/")
+        self.openai_exam_timeout = openai_exam_timeout
 
         if client is not None:
             self._client = client
@@ -229,6 +243,11 @@ class GeminiChatService:
     def is_configured(self) -> bool:
         """Return True if a Gemini client is available."""
         return self._client is not None
+
+    @property
+    def openai_exam_enabled(self) -> bool:
+        """Return True when OpenAI API is configured for `/thithu` & `/chamdiem`."""
+        return bool(self.openai_api_key and self.openai_exam_models)
 
     def _effective_system_instruction(self) -> str:
         """Combine base instruction, knowledge, official/custom commands, and highest-priority skills last."""
@@ -665,6 +684,129 @@ class GeminiChatService:
                 )
 
         raise RuntimeError("No Gemini model candidates available.")
+
+    async def _call_openai_chat_json(
+        self,
+        model_name: str,
+        prompt: str,
+        system_instruction: str,
+    ) -> str:
+        """Call OpenAI Chat Completions API for structured JSON exam generation/grading."""
+        if not self.openai_api_key:
+            raise RuntimeError("OPENAI_API_KEY is not configured.")
+
+        messages: list[dict[str, str]] = []
+        if system_instruction.strip():
+            messages.append({"role": "system", "content": system_instruction.strip()})
+        messages.append({"role": "user", "content": prompt})
+
+        url = f"{self.openai_base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.openai_api_key}",
+            "Content-Type": "application/json",
+        }
+
+        async def _post(use_json_format: bool) -> tuple[int, Any, str]:
+            payload: dict[str, Any] = {
+                "model": model_name,
+                "messages": messages,
+            }
+            if use_json_format:
+                payload["response_format"] = {"type": "json_object"}
+            timeout = aiohttp.ClientTimeout(total=self.openai_exam_timeout)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(url, headers=headers, json=payload) as resp:
+                    raw_text = await resp.text()
+                    try:
+                        data = await resp.json(content_type=None)
+                    except Exception:
+                        data = None
+                    return resp.status, data, raw_text
+
+        status, data, raw_text = await _post(use_json_format=True)
+        if status == 400 and "response_format" in raw_text.lower():
+            status, data, raw_text = await _post(use_json_format=False)
+
+        if status >= 400:
+            err_msg = raw_text[:300]
+            if isinstance(data, dict) and isinstance(data.get("error"), dict):
+                err_msg = str(data["error"].get("message") or err_msg)
+            raise RuntimeError(f"OpenAI HTTP {status} ({model_name}): {err_msg}")
+
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not choices or not isinstance(choices, list):
+            raise RuntimeError(f"Empty choices returned from OpenAI model {model_name}")
+        message_obj = choices[0].get("message") if isinstance(choices[0], dict) else None
+        content = message_obj.get("content") if isinstance(message_obj, dict) else None
+        if isinstance(content, list):
+            text_parts = [
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("text")
+            ]
+            output_text = "\n".join(text_parts).strip()
+        else:
+            output_text = str(content or "").strip()
+
+        if not output_text:
+            raise RuntimeError(f"Empty response content from OpenAI model {model_name}")
+        return output_text
+
+    async def generate_exam_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str = "",
+        include_knowledge: bool = False,
+        include_skills: bool = True,
+    ) -> str:
+        """Hybrid exam generation/grading: OpenAI (`gpt-6-luna` -> `gpt-5.4-mini`) with automatic Gemini fallback.
+
+        Used exclusively by `/thithu` and `/chamdiem` where prompts are compact (~4K–6K tokens).
+        Everyday AI chat remains 100% on Gemini API.
+        """
+        if self.openai_exam_enabled:
+            parts: list[str] = []
+            if system_instruction.strip():
+                parts.append(system_instruction.strip())
+            if include_knowledge and self.knowledge_provider is not None:
+                kb = self.knowledge_provider().strip()
+                if kb:
+                    parts.append(kb)
+            if include_skills and self.skill_provider is not None:
+                sk = self.skill_provider().strip()
+                if sk:
+                    parts.append(sk)
+            full_instruction = "\n\n".join(parts)
+
+            last_exc: Exception | None = None
+            for idx, model_name in enumerate(self.openai_exam_models):
+                try:
+                    return await self._call_openai_chat_json(model_name, prompt, full_instruction)
+                except Exception as exc:
+                    last_exc = exc
+                    next_target = (
+                        self.openai_exam_models[idx + 1]
+                        if idx + 1 < len(self.openai_exam_models)
+                        else ("Gemini fallback" if self.is_configured else "none")
+                    )
+                    logger.warning(
+                        "OpenAI exam model %s failed (%s); falling back to %s",
+                        model_name,
+                        exc,
+                        next_target,
+                    )
+
+            if not self.is_configured:
+                assert last_exc is not None
+                raise last_exc
+
+        return await self.generate_stateless(
+            prompt,
+            system_instruction=system_instruction,
+            include_knowledge=include_knowledge,
+            include_skills=include_skills,
+        )
 
     def reset_session(self, session_key: str) -> bool:
         """Clear saved conversation state for the given session key."""

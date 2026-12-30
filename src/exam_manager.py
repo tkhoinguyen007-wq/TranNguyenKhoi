@@ -681,7 +681,7 @@ class ExamManager:
             prompt_lines.append("")
             prompt_lines.append(exam_kb)
 
-        raw = await self.bot.ai_service.generate_stateless(
+        raw = await self.bot.ai_service.generate_exam_json(
             "\n".join(prompt_lines),
             system_instruction=EXAM_GEN_SYSTEM_INSTRUCTION,
             include_knowledge=False,
@@ -766,7 +766,7 @@ class ExamManager:
         if session.exam_knowledge_context:
             prompt_parts.append(session.exam_knowledge_context)
 
-        raw = await self.bot.ai_service.generate_stateless(
+        raw = await self.bot.ai_service.generate_exam_json(
             "\n".join(prompt_parts),
             system_instruction=EXAM_GRADE_SYSTEM_INSTRUCTION,
             include_knowledge=False,

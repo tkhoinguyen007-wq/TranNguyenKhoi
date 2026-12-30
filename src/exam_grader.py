@@ -543,7 +543,7 @@ async def grade_channel_conversation(
         ]
     )
 
-    raw_output = await bot.ai_service.generate_stateless(
+    raw_output = await bot.ai_service.generate_exam_json(
         "\n".join(prompt_sections),
         system_instruction=CHANNEL_GRADE_SYSTEM_INSTRUCTION,
         include_knowledge=False,

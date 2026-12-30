@@ -565,6 +565,11 @@ class DiscordGeminiBot(commands.Bot):
             command_provider=self._build_game_commands_prompt_section,
             skill_provider=self.skill_store.build_prompt_section,
             usage_tracker=self.api_usage_tracker,
+            openai_api_key=config.openai_api_key,
+            openai_exam_model=config.openai_exam_model,
+            openai_exam_fallback_model=config.openai_exam_fallback_model,
+            openai_base_url=config.openai_base_url,
+            openai_exam_timeout=config.openai_exam_timeout,
         )
         self.exam_manager = ExamManager(self)
         self.ticket_manager = TicketManager(self)

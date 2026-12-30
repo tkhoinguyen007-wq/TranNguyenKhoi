@@ -57,6 +57,11 @@ class BotConfig:
     gemini_display_fallback_model: str = "Gemini 3.5 Flash"
     secondary_fallback_model: str | None = None
     primary_timeout: float = 15.0
+    openai_api_key: str | None = None
+    openai_exam_model: str = "gpt-6-luna"
+    openai_exam_fallback_model: str | None = "gpt-5.4-mini"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_exam_timeout: float = 45.0
     api_rpd_limit: int = 500
     api_rpm_limit: int = 15
     api_tpm_limit: int = 250_000
@@ -121,6 +126,26 @@ class BotConfig:
             primary_timeout = float(raw_primary_timeout) if raw_primary_timeout else 15.0
         except ValueError as exc:
             raise ValueError("GEMINI_PRIMARY_TIMEOUT must be a valid number.") from exc
+
+        openai_api_key = os.getenv("OPENAI_API_KEY", "").strip() or None
+        openai_exam_model = (
+            os.getenv("OPENAI_EXAM_MODEL", "gpt-6-luna").strip() or "gpt-6-luna"
+        )
+        raw_openai_fallback = os.getenv("OPENAI_EXAM_FALLBACK_MODEL", "gpt-5.4-mini").strip()
+        openai_exam_fallback_model = (
+            None
+            if raw_openai_fallback.lower() in ("", "none", "off")
+            else raw_openai_fallback
+        )
+        openai_base_url = (
+            os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+            or "https://api.openai.com/v1"
+        )
+        raw_openai_timeout = os.getenv("OPENAI_EXAM_TIMEOUT", "45").strip()
+        try:
+            openai_exam_timeout = float(raw_openai_timeout) if raw_openai_timeout else 45.0
+        except ValueError as exc:
+            raise ValueError("OPENAI_EXAM_TIMEOUT must be a valid number.") from exc
 
         def _parse_positive_int(env_name: str, default_value: int) -> int:
             raw_val = os.getenv(env_name, str(default_value)).strip()
@@ -362,6 +387,11 @@ class BotConfig:
             gemini_display_fallback_model=gemini_display_fallback_model,
             secondary_fallback_model=secondary_fallback_model,
             primary_timeout=primary_timeout,
+            openai_api_key=openai_api_key,
+            openai_exam_model=openai_exam_model,
+            openai_exam_fallback_model=openai_exam_fallback_model,
+            openai_base_url=openai_base_url,
+            openai_exam_timeout=openai_exam_timeout,
             api_rpd_limit=api_rpd_limit,
             api_rpm_limit=api_rpm_limit,
             api_tpm_limit=api_tpm_limit,
