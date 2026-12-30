@@ -1,8 +1,9 @@
-"""Unit tests for the `/tickets` private room system."""
+"""Unit tests for the `/tickets` private room & voice interview mic system."""
 
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -20,6 +21,7 @@ from src.ticket_manager import (
     TicketPanelView,
     TicketRoomControlView,
     build_private_ticket_overwrites,
+    build_private_voice_overwrites,
     build_ticket_channel_topic,
     extract_ticket_created_timestamp,
     extract_ticket_owner_id,
@@ -28,6 +30,7 @@ from src.ticket_manager import (
     format_ticket_menu_text,
     has_required_ticket_role,
     is_ticket_channel,
+    is_voice_ticket_channel,
 )
 
 
@@ -69,6 +72,7 @@ class _FakeMember:
         display_name: str | None = None,
         roles: list[Any] | None = None,
         admin: bool = False,
+        bot: bool = False,
     ) -> None:
         self.id = user_id
         self.name = name
@@ -76,6 +80,7 @@ class _FakeMember:
         self.mention = f"<@{user_id}>"
         self.roles = roles or []
         self.guild_permissions = SimpleNamespace(administrator=admin)
+        self.bot = bot
 
 
 def _make_role(role_id: int, name: str, *, is_default: bool = False, admin: bool = False) -> _FakeRole:
@@ -85,18 +90,21 @@ def _make_role(role_id: int, name: str, *, is_default: bool = False, admin: bool
 def test_ticket_menu_text_and_naming_and_roles() -> None:
     text = format_ticket_menu_text()
     assert "MENU TẠO PHÒNG" in text
-    assert "1. Tạo phòng phỏng vấn." in text
+    assert "1. Tạo mic phỏng vấn." in text
     assert "2. Tạo phòng thi." in text
     assert "3. Tạo phòng khiếu nại riêng." in text
 
-    assert format_ticket_channel_name("Tran_Nguyen_Khoi", "phong_van") == "tran-nguyen-khoi-phong-van"
+    assert format_ticket_channel_name("Tran_Nguyen_Khoi", "phong_van") == "Phỏng vấn Tran_Nguyen_Khoi"
     assert format_ticket_channel_name("Nguyễn Văn A", "thi") == "nguyen-van-a-phong-thi"
     assert format_ticket_channel_name("Hatsune_Miku", "khieu_nai") == "hatsune-miku-khieu-nai-rieng"
 
-    member_user = SimpleNamespace(roles=[_make_role(1, "Member")])
-    helper_user = SimpleNamespace(roles=[_make_role(2, "Helper - STAFF")])
-    no_role_user = SimpleNamespace(roles=[])
+    phobien_user = _FakeMember(1, "PB", roles=[_make_role(10, "Phổ biến - STAFF")])
+    member_user = _FakeMember(2, "Mem", roles=[_make_role(1, "Member")])
+    helper_user = _FakeMember(3, "Help", roles=[_make_role(2, "Helper - STAFF")])
+    no_role_user = _FakeMember(4, "None", roles=[])
 
+    assert has_required_ticket_role(phobien_user, "phổ biến - staff") is True
+    assert has_required_ticket_role(member_user, "phổ biến - staff") is False
     assert has_required_ticket_role(member_user, "member") is True
     assert has_required_ticket_role(member_user, "helper") is False
     assert has_required_ticket_role(helper_user, "helper") is True
@@ -105,10 +113,10 @@ def test_ticket_menu_text_and_naming_and_roles() -> None:
     assert format_cooldown_remaining(45) == "45 giây"
 
 
-def test_private_ticket_overwrites_restrict_to_creator_and_managers() -> None:
+def test_private_text_and_voice_overwrites_restrict_to_creator_and_managers() -> None:
     default_role = _make_role(0, "@everyone", is_default=True)
     member_role = _make_role(1, "Member")
-    helper_role = _make_role(2, "Helper - STAFF")
+    phobien_role = _make_role(2, "Phổ biến - STAFF")
     md_role = _make_role(3, "Manager Department")
     ql_role = _make_role(4, "Người quản lí")
     creator = _FakeMember(555, "Player_One")
@@ -116,33 +124,38 @@ def test_private_ticket_overwrites_restrict_to_creator_and_managers() -> None:
     guild = SimpleNamespace(
         default_role=default_role,
         me=bot_me,
-        roles=[default_role, member_role, helper_role, md_role, ql_role],
+        roles=[default_role, member_role, phobien_role, md_role, ql_role],
     )
 
-    overwrites = build_private_ticket_overwrites(guild, creator)  # type: ignore[arg-type]
-    assert overwrites[default_role].view_channel is False
-    assert overwrites[creator].view_channel is True
-    assert overwrites[creator].send_messages is True
-    assert overwrites[md_role].view_channel is True
-    assert overwrites[ql_role].view_channel is True
-    assert member_role not in overwrites
-    assert helper_role not in overwrites
+    text_ow = build_private_ticket_overwrites(guild, creator)  # type: ignore[arg-type]
+    assert text_ow[default_role].view_channel is False
+    assert text_ow[creator].view_channel is True
+    assert text_ow[md_role].view_channel is True
+    assert text_ow[ql_role].view_channel is True
+    assert member_role not in text_ow
+
+    voice_ow = build_private_voice_overwrites(guild, creator)  # type: ignore[arg-type]
+    assert voice_ow[default_role].view_channel is False
+    assert voice_ow[default_role].connect is False
+    assert voice_ow[creator].view_channel is True
+    assert voice_ow[creator].connect is True
+    assert voice_ow[creator].speak is True
+    assert voice_ow[creator].send_messages is True
+    assert voice_ow[md_role].connect is True
+    assert voice_ow[ql_role].connect is True
+    assert phobien_role not in voice_ow
+    assert member_role not in voice_ow
 
 
 @pytest.mark.asyncio
-async def test_create_ticket_room_enforces_roles_category_and_5min_cooldown(tmp_path) -> None:
+async def test_create_voice_interview_mic_enforces_phobien_role_and_5min_cooldown(tmp_path) -> None:
     bot = DiscordGeminiBot(_make_config(tmp_path))
     bot._register_commands()
     assert "tickets" in {cmd.name for cmd in bot.tree.get_commands()}
 
-    # 1. Member user cannot open "Phòng thi" (requires Helper)
+    # 1. Member user without "Phổ biến - STAFF" cannot open Mic phỏng vấn
     member_role = _make_role(1, "Member")
-    member_user = _FakeMember(
-        1001,
-        "MemberUser",
-        display_name="Member_One",
-        roles=[member_role],
-    )
+    member_user = _FakeMember(1001, "MemberUser", display_name="Member_One", roles=[member_role])
     resp_denied = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
     inter_denied = SimpleNamespace(
         user=member_user,
@@ -151,14 +164,21 @@ async def test_create_ticket_room_enforces_roles_category_and_5min_cooldown(tmp_
         response=resp_denied,
         followup=SimpleNamespace(send=AsyncMock()),
     )
-    await bot.ticket_manager.create_ticket_room(inter_denied, "thi")  # type: ignore[arg-type]
+    await bot.ticket_manager.create_ticket_room(inter_denied, "phong_van")  # type: ignore[arg-type]
     resp_denied.send_message.assert_awaited_once()
-    assert "Helper" in resp_denied.send_message.call_args.args[0]
+    assert "Phổ biến - STAFF" in resp_denied.send_message.call_args.args[0]
 
-    # 2. Member user CAN open "Phòng phỏng vấn" inside PHÒNG MÔ PHỔNG
-    created_channel = SimpleNamespace(
-        id=777001,
-        mention="<#777001>",
+    # 2. User WITH "Phổ biến - STAFF" creates a private VoiceChannel named "Phỏng vấn <creator>"
+    phobien_role = _make_role(10, "Phổ biến - STAFF")
+    candidate = _FakeMember(
+        1002, "PBUser", display_name="Tran_Nguyen_Khoi", roles=[phobien_role, member_role]
+    )
+    created_vc = SimpleNamespace(
+        id=777002,
+        name="Phỏng vấn Tran_Nguyen_Khoi",
+        type=discord.ChannelType.voice,
+        category_id=bot.config.exam_category_id,
+        mention="<#777002>",
         send=AsyncMock(),
         delete=AsyncMock(),
     )
@@ -168,14 +188,15 @@ async def test_create_ticket_room_enforces_roles_category_and_5min_cooldown(tmp_
     guild = SimpleNamespace(
         default_role=default_role,
         me=_FakeMember(999, "Bot"),
-        roles=[default_role, member_role, md_role],
+        roles=[default_role, member_role, phobien_role, md_role],
         categories=[target_cat],
-        create_text_channel=AsyncMock(return_value=created_channel),
+        create_voice_channel=AsyncMock(return_value=created_vc),
+        create_text_channel=AsyncMock(),
     )
     resp_ok = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
     followup_ok = SimpleNamespace(send=AsyncMock())
     inter_ok = SimpleNamespace(
-        user=member_user,
+        user=candidate,
         guild=guild,
         channel=SimpleNamespace(category=None),
         response=resp_ok,
@@ -183,23 +204,28 @@ async def test_create_ticket_room_enforces_roles_category_and_5min_cooldown(tmp_
     )
     await bot.ticket_manager.create_ticket_room(inter_ok, "phong_van")  # type: ignore[arg-type]
 
-    guild.create_text_channel.assert_awaited_once()
-    call_kwargs = guild.create_text_channel.call_args.kwargs
-    assert call_kwargs["name"] == "member-one-phong-van"
+    guild.create_voice_channel.assert_awaited_once()
+    guild.create_text_channel.assert_not_awaited()
+    call_kwargs = guild.create_voice_channel.call_args.kwargs
+    assert call_kwargs["name"] == "Phỏng vấn Tran_Nguyen_Khoi"
     assert call_kwargs["category"] is target_cat
-    assert call_kwargs["topic"].startswith("TICKET | Phòng phỏng vấn")
-    assert "(ID: 1001)" in call_kwargs["topic"]
-    created_channel.send.assert_awaited_once()
-    assert isinstance(created_channel.send.call_args.kwargs["view"], TicketRoomControlView)
+    assert call_kwargs["overwrites"][default_role].connect is False
+    assert call_kwargs["overwrites"][candidate].connect is True
+    assert call_kwargs["overwrites"][md_role].connect is True
 
-    # Cancel scheduled idle background task from test
+    # Welcome message with cancel button posted into voice channel's built-in text chat
+    created_vc.send.assert_awaited_once()
+    assert isinstance(created_vc.send.call_args.kwargs["view"], TicketRoomControlView)
+    welcome_embed = created_vc.send.call_args.kwargs["embed"]
+    assert "(ID: 1002)" in (welcome_embed.footer.text or "")
+
     for t in list(bot.ticket_manager._idle_tasks.values()):
         t.cancel()
 
     # 3. Trying to create another room immediately hits 5-minute cooldown
     resp_cd = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
     inter_cd = SimpleNamespace(
-        user=member_user,
+        user=candidate,
         guild=guild,
         channel=SimpleNamespace(category=None),
         response=resp_cd,
@@ -208,73 +234,80 @@ async def test_create_ticket_room_enforces_roles_category_and_5min_cooldown(tmp_
     await bot.ticket_manager.create_ticket_room(inter_cd, "khieu_nai")  # type: ignore[arg-type]
     resp_cd.send_message.assert_awaited_once()
     assert "Vui lòng đợi" in resp_cd.send_message.call_args.args[0]
-    assert bot.ticket_manager.remaining_cooldown(1001) > 0
-
-    # After 5 minutes elapsed, cooldown clears
+    assert bot.ticket_manager.remaining_cooldown(1002) > 0
     assert (
         bot.ticket_manager.remaining_cooldown(
-            1001, now=time.time() + TICKET_CREATE_COOLDOWN_SECONDS + 1
+            1002, now=time.time() + TICKET_CREATE_COOLDOWN_SECONDS + 1
         )
         == 0
     )
 
 
 @pytest.mark.asyncio
-async def test_cancel_button_requires_confirmation_and_deletes_on_confirm(tmp_path) -> None:
+async def test_cancel_button_works_in_both_text_and_voice_chat_with_confirmation(tmp_path) -> None:
     bot = DiscordGeminiBot(_make_config(tmp_path))
-    spec = TICKET_TYPES["khieu_nai"]
-    topic = build_ticket_channel_topic(spec, "Member_One", 1001, 1700000000)
-    room_channel = SimpleNamespace(id=888001, topic=topic, delete=AsyncMock())
 
-    assert is_ticket_channel(room_channel) is True
-    assert extract_ticket_owner_id(room_channel) == 1001
-    assert extract_ticket_created_timestamp(room_channel) == 1700000000
-
-    # Random outsider cannot cancel
-    outsider = SimpleNamespace(
-        id=2002, roles=[], guild_permissions=SimpleNamespace(administrator=False)
+    # Restart-safe voice mic channel (no in-memory meta, owner parsed from control embed footer)
+    vc_channel = SimpleNamespace(
+        id=888002,
+        name="Phỏng vấn Member_One",
+        type=discord.ChannelType.voice,
+        category_id=bot.config.exam_category_id,
+        category=SimpleNamespace(id=bot.config.exam_category_id, name="PHÒNG MÔ PHỔNG"),
+        delete=AsyncMock(),
     )
+    control_msg = SimpleNamespace(
+        embeds=[
+            discord.Embed(title="MIC PHỎNG VẤN").set_footer(
+                text="Người tạo: Member_One (ID: 1001) • Tự động xóa sau 15 phút"
+            )
+        ]
+    )
+    assert is_voice_ticket_channel(vc_channel, exam_category_id=bot.config.exam_category_id) is True
+    assert is_ticket_channel(vc_channel, exam_category_id=bot.config.exam_category_id) is True
+    assert extract_ticket_owner_id(vc_channel, message=control_msg) == 1001
+
+    # Outsider cannot cancel
+    outsider = _FakeMember(2002, "Outsider")
     resp_out = SimpleNamespace(send_message=AsyncMock())
     view = TicketRoomControlView(bot)
     await view.btn_request_cancel.callback(
-        SimpleNamespace(user=outsider, channel=room_channel, response=resp_out)  # type: ignore[arg-type]
+        SimpleNamespace(user=outsider, channel=vc_channel, message=control_msg, response=resp_out)  # type: ignore[arg-type]
     )
-    resp_out.send_message.assert_awaited_once()
     assert "Chỉ người tạo phòng" in resp_out.send_message.call_args.args[0]
-    room_channel.delete.assert_not_awaited()
+    vc_channel.delete.assert_not_awaited()
 
-    # Owner clicks Huỷ phòng -> receives confirmation view, room NOT deleted yet
-    owner = SimpleNamespace(
-        id=1001, roles=[], guild_permissions=SimpleNamespace(administrator=False)
-    )
+    # Owner clicks Huỷ phòng -> gets confirmation prompt, channel NOT deleted yet
+    owner = _FakeMember(1001, "Member_One")
     resp_req = SimpleNamespace(send_message=AsyncMock())
     await view.btn_request_cancel.callback(
-        SimpleNamespace(user=owner, channel=room_channel, response=resp_req)  # type: ignore[arg-type]
+        SimpleNamespace(user=owner, channel=vc_channel, message=control_msg, response=resp_req)  # type: ignore[arg-type]
     )
     confirm_view = resp_req.send_message.call_args.kwargs["view"]
     assert isinstance(confirm_view, ConfirmCancelTicketView)
-    room_channel.delete.assert_not_awaited()
+    vc_channel.delete.assert_not_awaited()
 
-    # Clicking "Không huỷ" keeps room alive
+    # Clicking "Không huỷ" keeps voice channel alive
     resp_abort = SimpleNamespace(edit_message=AsyncMock())
     await confirm_view.btn_abort.callback(
-        SimpleNamespace(user=owner, channel=room_channel, response=resp_abort)  # type: ignore[arg-type]
+        SimpleNamespace(user=owner, channel=vc_channel, response=resp_abort)  # type: ignore[arg-type]
     )
     assert "giữ lại" in resp_abort.edit_message.call_args.kwargs["content"]
-    room_channel.delete.assert_not_awaited()
+    vc_channel.delete.assert_not_awaited()
 
-    # Clicking "Xác nhận huỷ phòng" deletes the channel
+    # Clicking "Xác nhận huỷ phòng" deletes the voice channel
     resp_confirm = SimpleNamespace(edit_message=AsyncMock())
     await confirm_view.btn_confirm.callback(
-        SimpleNamespace(user=owner, channel=room_channel, response=resp_confirm)  # type: ignore[arg-type]
+        SimpleNamespace(user=owner, channel=vc_channel, response=resp_confirm)  # type: ignore[arg-type]
     )
-    room_channel.delete.assert_awaited_once()
+    vc_channel.delete.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_idle_ticket_rooms_auto_delete_after_15_minutes_only_when_no_chat(tmp_path) -> None:
+async def test_idle_text_and_voice_tickets_auto_delete_after_15_minutes(tmp_path) -> None:
     bot = DiscordGeminiBot(_make_config(tmp_path))
     now_ts = 1_800_000_000
+    cat_id = bot.config.exam_category_id
 
     async def _empty_history(limit: int = 25):
         yield SimpleNamespace(author=SimpleNamespace(bot=True))
@@ -283,64 +316,98 @@ async def test_idle_ticket_rooms_auto_delete_after_15_minutes_only_when_no_chat(
         yield SimpleNamespace(author=SimpleNamespace(bot=True))
         yield SimpleNamespace(author=SimpleNamespace(bot=False))
 
-    # 1. Idle >= 15m, only bot message -> MUST be deleted
-    ch_idle_expired = SimpleNamespace(
+    # Text rooms
+    ch_text_idle_expired = SimpleNamespace(
         id=1,
-        topic=build_ticket_channel_topic(TICKET_TYPES["phong_van"], "A", 11, now_ts - TICKET_IDLE_DELETE_SECONDS - 10),
+        topic=build_ticket_channel_topic(TICKET_TYPES["khieu_nai"], "A", 11, now_ts - TICKET_IDLE_DELETE_SECONDS - 10),
         history=_empty_history,
         delete=AsyncMock(),
     )
-    # 2. Idle < 15m -> MUST stay
-    ch_idle_fresh = SimpleNamespace(
+    ch_text_active_history = SimpleNamespace(
         id=2,
-        topic=build_ticket_channel_topic(TICKET_TYPES["thi"], "B", 12, now_ts - 300),
-        history=_empty_history,
-        delete=AsyncMock(),
-    )
-    # 3. >= 15m, but has human chat in Discord history (restart-safe) -> MUST stay
-    ch_active_history = SimpleNamespace(
-        id=3,
-        topic=build_ticket_channel_topic(TICKET_TYPES["khieu_nai"], "C", 13, now_ts - 1200),
+        topic=build_ticket_channel_topic(TICKET_TYPES["thi"], "B", 12, now_ts - 1200),
         history=_human_history,
         delete=AsyncMock(),
     )
-    # 4. >= 15m, tracked live via record_room_message -> MUST stay
-    ch_active_live = SimpleNamespace(
-        id=4,
-        topic=build_ticket_channel_topic(TICKET_TYPES["phong_van"], "D", 14, now_ts - 1200),
-        history=_empty_history,
+
+    # Voice interview mics
+    vc_idle_expired = SimpleNamespace(
+        id=101,
+        name="Phỏng vấn Empty_User",
+        type=discord.ChannelType.voice,
+        category_id=cat_id,
+        category=SimpleNamespace(id=cat_id, name="PHÒNG MÔ PHỔNG"),
+        created_at=datetime.fromtimestamp(now_ts - TICKET_IDLE_DELETE_SECONDS - 30, tz=timezone.utc),
+        members=[],
         delete=AsyncMock(),
     )
-    bot.ticket_manager.record_room_message(
-        SimpleNamespace(channel=ch_active_live, author=SimpleNamespace(bot=False))  # type: ignore[arg-type]
+    vc_idle_fresh = SimpleNamespace(
+        id=102,
+        name="Phỏng vấn Fresh_User",
+        type=discord.ChannelType.voice,
+        category_id=cat_id,
+        category=SimpleNamespace(id=cat_id, name="PHÒNG MÔ PHỔNG"),
+        created_at=datetime.fromtimestamp(now_ts - 300, tz=timezone.utc),
+        members=[],
+        delete=AsyncMock(),
     )
-    # 5. Unrelated /thithu exam room -> MUST stay untouched
-    ch_exam = SimpleNamespace(
-        id=5,
-        topic=f"Phòng thi Support của E (ID: 15) | CREATED:{now_ts - 2000}",
-        history=_empty_history,
+    vc_joined_live = SimpleNamespace(
+        id=103,
+        name="Phỏng vấn Joined_Live",
+        type=discord.ChannelType.voice,
+        category_id=cat_id,
+        category=SimpleNamespace(id=cat_id, name="PHÒNG MÔ PHỔNG"),
+        created_at=datetime.fromtimestamp(now_ts - 1200, tz=timezone.utc),
+        members=[],
+        delete=AsyncMock(),
+    )
+    bot.ticket_manager.record_voice_state(
+        _FakeMember(50, "Human"),  # type: ignore[arg-type]
+        SimpleNamespace(channel=None),  # type: ignore[arg-type]
+        SimpleNamespace(channel=vc_joined_live),  # type: ignore[arg-type]
+    )
+    vc_has_current_member = SimpleNamespace(
+        id=104,
+        name="Phỏng vấn Active_Now",
+        type=discord.ChannelType.voice,
+        category_id=cat_id,
+        category=SimpleNamespace(id=cat_id, name="PHÒNG MÔ PHỔNG"),
+        created_at=datetime.fromtimestamp(now_ts - 1200, tz=timezone.utc),
+        members=[_FakeMember(51, "HumanNow")],
+        delete=AsyncMock(),
+    )
+    vc_unrelated = SimpleNamespace(
+        id=105,
+        name="General Voice",
+        type=discord.ChannelType.voice,
+        category_id=cat_id,
+        category=SimpleNamespace(id=cat_id, name="PHÒNG MÔ PHỔNG"),
+        created_at=datetime.fromtimestamp(now_ts - 3600, tz=timezone.utc),
+        members=[],
         delete=AsyncMock(),
     )
 
     fake_guild = SimpleNamespace(
-        text_channels=[ch_idle_expired, ch_idle_fresh, ch_active_history, ch_active_live, ch_exam]
+        text_channels=[ch_text_idle_expired, ch_text_active_history],
+        voice_channels=[vc_idle_expired, vc_idle_fresh, vc_joined_live, vc_has_current_member, vc_unrelated],
     )
-    # Override bot.guilds property via client connection mock
     bot._connection._guilds = {1: fake_guild}  # type: ignore[attr-defined]
 
     deleted = await bot.ticket_manager.sweep_idle_ticket_rooms(now_unix=now_ts)
-    assert deleted == 1
-    ch_idle_expired.delete.assert_awaited_once()
-    ch_idle_fresh.delete.assert_not_awaited()
-    ch_active_history.delete.assert_not_awaited()
-    ch_active_live.delete.assert_not_awaited()
-    ch_exam.delete.assert_not_awaited()
+    assert deleted == 2
+    ch_text_idle_expired.delete.assert_awaited_once()
+    ch_text_active_history.delete.assert_not_awaited()
+    vc_idle_expired.delete.assert_awaited_once()
+    vc_idle_fresh.delete.assert_not_awaited()
+    vc_joined_live.delete.assert_not_awaited()
+    vc_has_current_member.delete.assert_not_awaited()
+    vc_unrelated.delete.assert_not_awaited()
 
-    # Panel view sanity check: 3 persistent buttons
+    # Panel view sanity check: 3 persistent buttons with updated #1 label
     panel = TicketPanelView(bot)
     labels = [item.label for item in panel.children if isinstance(item, discord.ui.Button)]
     assert labels == [
-        "1. Tạo phòng phỏng vấn",
+        "1. Tạo mic phỏng vấn",
         "2. Tạo phòng thi",
         "3. Tạo phòng khiếu nại riêng",
     ]

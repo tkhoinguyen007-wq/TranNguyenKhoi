@@ -735,6 +735,15 @@ class DiscordGeminiBot(commands.Bot):
         self.exam_manager.start_cleanup_loop()
         self.ticket_manager.start_cleanup_loop()
 
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        """Track voice joins in `/tickets` interview mics so active mics are not auto-deleted."""
+        self.ticket_manager.record_voice_state(member, before, after)
+
     async def _sync_staff_identities(
         self, rename_limit: int = 80, resign_limit: int = 100
     ) -> tuple[int, int]:
@@ -1960,7 +1969,7 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="tickets",
-            description="Mở MENU TẠO PHÒNG (Phỏng vấn / Phòng thi / Khiếu nại riêng)",
+            description="Mở MENU TẠO PHÒNG (Mic phỏng vấn / Phòng thi / Khiếu nại riêng)",
         )
         async def tickets_command(interaction: discord.Interaction) -> None:
             menu_text = format_ticket_menu_text()
