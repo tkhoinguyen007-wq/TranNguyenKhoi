@@ -222,6 +222,7 @@ EXAM_GEN_SYSTEM_INSTRUCTION = (
     "   - Dùng các nhân vật A, B, C, D... và diễn đạt hành vi vi phạm bằng từ ngữ đời thường/đồng nghĩa/trái nghĩa tự nhiên, "
     "TUYỆT ĐỐI KHÔNG viết lộ mã luật (như DM, MG, CR, RK...) hay tên tiếng Anh trong đoạn văn đề bài.\n"
     "   - Đặt tình huống đúng vào bối cảnh địa điểm GTA-AE được chỉ định, và chứa ĐẦY ĐỦ, RÕ RÀNG đúng danh sách luật vi phạm được giao.\n"
+    "   - Viết câu văn gọn gàng, rõ ý và tách từng diễn biến bằng dấu xuống dòng (`\\n`) để thí sinh dễ đọc, tránh viết thành một khối chữ dài dồn cục.\n"
     "3. Với NGHIỆP VỤ STAFF (Phần 3):\n"
     "   - TUYỆT ĐỐI KHÔNG sử dụng Nội quy Staff mã S01..S33 hay luật xử phạt CP/checkpoint/BKD.\n"
     "   - Câu hỏi về lệnh game BẮT BUỘC lấy đúng từ danh sách lệnh thật GTA-AE được cung cấp trong prompt (KHÔNG tự bịa lệnh ngoài danh sách).\n"
@@ -242,6 +243,58 @@ EXAM_GRADE_SYSTEM_INSTRUCTION = (
     "TUYỆT ĐỐI KHÔNG yêu cầu thí sinh trích mã Luật S01..S33 hay CP trong nhận xét.\n"
     "- Giữ mỗi `note` ngắn gọn, đi thẳng vào trọng tâm (1 câu tiếng Việt ≤ 130 ký tự)."
 )
+
+
+_CHAR_LABEL_RE = re.compile(r"(?<![\w/*`\-])([A-E])(?![\w/*`\-])")
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bVD)(?<!\bTP)(?<!\bMr)(?<!\bMs)(?<!\bM)(?<!\d)(?<=[.!?])\s+(?=[\"\“A-ZÀ-Ỹ])"
+)
+
+
+def format_readable_scenario_text(
+    raw_text: str,
+    *,
+    bold_characters: bool = True,
+    numbered_beats: bool = True,
+) -> str:
+    """Break dense scenario prose into airy, scannable blockquote beats with bolded characters."""
+    cleaned = (raw_text or "").replace("\r\n", "\n").strip()
+    if not cleaned:
+        return "> *(Không có nội dung tình huống)*"
+
+    raw_paragraphs = [
+        re.sub(r"\s+", " ", p).strip()
+        for p in re.split(r"\n+", cleaned)
+        if p.strip()
+    ]
+
+    beats: list[str] = []
+    for para in raw_paragraphs:
+        # Remove leading bullet/number if AI already added one
+        para = re.sub(r"^(?:[-*•▸🔹]|\d+[.)])\s+", "", para).strip()
+        sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(para) if s.strip()]
+        if not sentences:
+            continue
+        buf = ""
+        for sent in sentences:
+            if not buf:
+                buf = sent
+            elif len(buf) + len(sent) + 1 <= 155:
+                buf = f"{buf} {sent}"
+            else:
+                beats.append(buf)
+                buf = sent
+        if buf:
+            beats.append(buf)
+
+    formatted_beats: list[str] = []
+    for idx, beat in enumerate(beats, start=1):
+        display_beat = _CHAR_LABEL_RE.sub(r"**\1**", beat) if bold_characters else beat
+        if numbered_beats and len(beats) > 1:
+            formatted_beats.append(f"> **[{idx}]** {display_beat}")
+        else:
+            formatted_beats.append(f"> {display_beat}")
+    return "\n\n".join(formatted_beats)
 
 
 def _split_embed_text(text: str, max_length: int = 3800) -> list[str]:
@@ -791,6 +844,7 @@ class ExamManager:
         color: discord.Color,
         view: discord.ui.View | None = None,
         footer: str | None = None,
+        fields: list[tuple[str, str, bool]] | None = None,
     ) -> discord.Message:
         """Send one or more consistent Discord Embeds (safely splitting >3800-char bodies)."""
         chunks = _split_embed_text(description, max_length=3800) or ["(Trống)"]
@@ -798,6 +852,9 @@ class ExamManager:
         for idx, chunk in enumerate(chunks):
             embed_title = title if idx == 0 else f"{title} (tiếp)"
             embed = discord.Embed(title=embed_title, description=chunk, color=color)
+            if idx == 0 and fields:
+                for fname, fval, finline in fields:
+                    embed.add_field(name=fname, value=fval, inline=finline)
             is_last = idx == len(chunks) - 1
             if is_last and footer:
                 embed.set_footer(text=footer)
@@ -877,19 +934,33 @@ class ExamManager:
                 session.current_stage = "rules"
                 session.accepting_answers = True
                 end_unix = int(time.time()) + cfg.rule_seconds
-                codes_line = "  ·  ".join(f"**`{r.code}`**" for r in session.asked_rules)
+                # Display rule codes in larger H3 rows (5 codes per line) so they are easy to read
+                rule_rows: list[str] = []
+                for start_i in range(0, len(session.asked_rules), 5):
+                    row_codes = "  •  ".join(
+                        f"`{r.code}`" for r in session.asked_rules[start_i : start_i + 5]
+                    )
+                    rule_rows.append(f"### {row_codes}")
                 part1_desc = (
-                    f"Nêu **Tên tiếng Anh** và **Định nghĩa** của các luật sau:\n\n"
-                    f"{codes_line}\n\n"
-                    f"• **Thời gian:** **{cfg.rule_seconds} giây** (hết giờ <t:{end_unix}:R>)\n"
-                    "• **Thang điểm:** Đủ cả 2 ý = **`+0.25đ`** · Thiếu/sai 1 trong 2 = **`+0.15đ`** · Sai cả 2 = **`0đ`**"
+                    "### 📚 Nêu **Tên tiếng Anh** và **Định nghĩa** của các luật sau:\n\n"
+                    + "\n".join(rule_rows)
                 )
+                part1_fields = [
+                    ("⏱️ Thời gian", f"**{cfg.rule_seconds} giây**\nHết giờ <t:{end_unix}:R>", True),
+                    (
+                        "📊 Thang điểm",
+                        "Đủ 2 ý: **`+0.25đ`**\nThiếu/sai 1 ý: **`+0.15đ`**\nSai cả 2: **`0đ`**",
+                        True,
+                    ),
+                ]
                 step_view = ExamStepView(self, session, label="✅ DONE sớm")
                 msg_p1 = await self._send_exam_embeds(
                     thread,
                     title=f"PHẦN 1 — LUẬT SA-MP ({len(session.asked_rules)} CÂU · {cfg.max_rule_points:g} ĐIỂM)",
                     description=part1_desc,
-                    color=discord.Color.blue(),
+                    color=discord.Color.from_rgb(52, 152, 219),
+                    fields=part1_fields,
+                    footer="Gõ câu trả lời trực tiếp tại phòng này • Bấm DONE sớm nếu làm xong trước giờ",
                     view=step_view,
                 )
                 await self._wait_for_stage(thread, session, cfg.rule_seconds)
@@ -951,19 +1022,41 @@ class ExamManager:
                     end_unix = int(time.time()) + sc_seconds
                     before_count = len(session.stage_answers["scenarios"])
 
-                    part2_desc = (
-                        f"• **Gợi ý:** Tình huống này có **`{err_cnt}` lỗi vi phạm** luật SA-MP cần tìm "
-                        f"(mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**).\n"
-                        f"• Hãy chỉ rõ từng nhân vật và mã luật vi phạm tương ứng.\n"
-                        f"• **Thời gian câu này:** **{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s` · hết giờ <t:{end_unix}:R>)\n\n"
-                        f"**Nội dung tình huống:**\n{sc.get('text', '').strip()}"
+                    formatted_story = format_readable_scenario_text(
+                        sc.get("text", ""),
+                        bold_characters=True,
+                        numbered_beats=True,
                     )
+                    sc_points = round(err_cnt * cfg.points_per_scenario_error, 2)
+                    part2_desc = (
+                        f"### 📖 DIỄN BIẾN TÌNH HUỐNG {idx}/{total_scenarios}\n\n"
+                        f"{formatted_story}"
+                    )
+                    part2_fields = [
+                        (
+                            "🎯 Gợi ý lỗi vi phạm",
+                            f"Có **`{err_cnt}` lỗi vi phạm** luật SA-MP\n*(Mỗi lỗi đúng **`+{cfg.points_per_scenario_error:g}đ`**)*",
+                            True,
+                        ),
+                        (
+                            "⏱️ Thời gian câu này",
+                            f"**{sc_seconds} giây** (`{err_cnt} × {SECONDS_PER_SCENARIO_ERROR}s`)\nHết giờ <t:{end_unix}:R>",
+                            True,
+                        ),
+                        (
+                            "📝 Cách trả lời",
+                            "Ghi rõ **nhân vật + mã luật** vi phạm tương ứng",
+                            False,
+                        ),
+                    ]
                     step_view_p2 = ExamStepView(self, session, label="✅ DONE sớm")
                     msg_p2 = await self._send_exam_embeds(
                         thread,
-                        title=f"PHẦN 2 — TÌNH HUỐNG {idx}/{total_scenarios} ({round(err_cnt * cfg.points_per_scenario_error, 2):g} ĐIỂM)",
+                        title=f"PHẦN 2 — TÌNH HUỐNG {idx}/{total_scenarios} ({sc_points:g} ĐIỂM)",
                         description=part2_desc,
-                        color=discord.Color.blue(),
+                        color=discord.Color.from_rgb(26, 188, 156),
+                        fields=part2_fields,
+                        footer="Đọc kỹ từng diễn biến [1], [2], [3]... • Bấm DONE sớm khi đã trả lời đủ",
                         view=step_view_p2,
                     )
 
@@ -1019,40 +1112,52 @@ class ExamManager:
                 session.accepting_answers = True
                 end_unix = int(time.time()) + cfg.staff_seconds
 
-                p3_lines = [
-                    f"• **Thời gian:** **{cfg.staff_seconds} giây** (hết giờ <t:{end_unix}:R>)",
-                    "• **Lưu ý:** Đọc kỹ các câu gài bẫy, trả lời đầy đủ trình tự xử lý thực tế.",
-                    "",
-                ]
+                p3_lines: list[str] = []
                 if gen.staff_commands:
-                    p3_lines.append("**A. Câu hỏi lệnh / kiến thức game:**")
+                    p3_lines.append("### ⌨️ A. CÂU HỎI LỆNH / KIẾN THỨC GAME\n")
                     for idx, cmd in enumerate(gen.staff_commands[: cfg.staff_command_count], start=1):
                         p3_lines.append(
-                            f"{idx}. {cmd.get('question', '')} *({cfg.points_per_staff_command:g}đ)*"
+                            f"> **Câu {idx}** *(`{cfg.points_per_staff_command:g}đ`)*: {cmd.get('question', '').strip()}\n"
                         )
-                    p3_lines.append("")
 
                 if gen.staff_cases:
-                    p3_lines.append("**B. Tình huống nghiệp vụ STAFF:**")
+                    p3_lines.append("### 🎭 B. TÌNH HUỐNG NGHIỆP VỤ STAFF\n")
                     for c_idx, c_data in enumerate(gen.staff_cases[: len(cfg.staff_cases)], start=1):
                         spec = cfg.staff_cases[c_idx - 1]
-                        p3_lines.append(f"**{spec.title}:**\n{c_data.get('story', '').strip()}")
+                        formatted_case_story = format_readable_scenario_text(
+                            c_data.get("story", ""),
+                            bold_characters=False,
+                            numbered_beats=True,
+                        )
+                        p3_lines.append(f"**{spec.title}:**\n\n{formatted_case_story}\n")
                         q_list = c_data.get("questions") or []
                         for q_idx, sub_spec in enumerate(spec.sub_questions):
                             q_text = (
-                                q_list[q_idx].get("question", "")
+                                q_list[q_idx].get("question", "").strip()
                                 if q_idx < len(q_list) and isinstance(q_list[q_idx], dict)
                                 else ""
                             )
-                            p3_lines.append(f"- **{sub_spec.label})** {q_text} *({sub_spec.points:g}đ)*")
+                            p3_lines.append(
+                                f"▸ **Ý {sub_spec.label})** *(`{sub_spec.points:g}đ`)* — {q_text}"
+                            )
                         p3_lines.append("")
 
+                part3_fields = [
+                    ("⏱️ Thời gian", f"**{cfg.staff_seconds} giây**\nHết giờ <t:{end_unix}:R>", True),
+                    (
+                        "⚠️ Lưu ý quan trọng",
+                        "Đọc kỹ các câu gài bẫy, nêu rõ trình tự xử lý thực tế",
+                        True,
+                    ),
+                ]
                 step_view_p3 = ExamStepView(self, session, label="✅ DONE sớm")
                 msg_p3 = await self._send_exam_embeds(
                     thread,
                     title=f"PHẦN 3 — NGHIỆP VỤ STAFF ({cfg.max_staff_points:g} ĐIỂM)",
-                    description="\n".join(p3_lines),
-                    color=discord.Color.blue(),
+                    description="\n".join(p3_lines).strip(),
+                    color=discord.Color.from_rgb(155, 89, 182),
+                    fields=part3_fields,
+                    footer="Trả lời rõ từng câu lệnh và từng ý a), b), c), d) • Bấm DONE sớm khi hoàn tất",
                     view=step_view_p3,
                 )
 

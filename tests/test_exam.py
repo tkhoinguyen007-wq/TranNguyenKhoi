@@ -696,3 +696,27 @@ async def test_package_b_command_bank_tiering_and_teachskill_link(tmp_path) -> N
     assert captured_calls[0]["kwargs"]["include_knowledge"] is False
     assert captured_calls[1]["kwargs"]["include_skills"] is True
     assert "Bẫy kiện cắt bối cảnh" in captured_calls[1]["prompt"]
+
+
+def test_format_readable_scenario_text_splits_beats_and_bolds_characters() -> None:
+    from src.exam_manager import format_readable_scenario_text
+
+    wall = (
+        "Tại khu vực bến cảng GTA-AE, A đang câu cá thì B lái xe tông thẳng vào A gây tử vong vô cớ. "
+        "Sau khi ra viện 5 phút sau, A cầm súng chạy thẳng lại bắn gục B mà không có tương tác nào. "
+        "Thấy vậy, C xem livestream SA-MP của A biết vị trí của D nên chạy tới đón đầu và dùng /md liên tục."
+    )
+    formatted = format_readable_scenario_text(wall)
+    # Broken into multiple numbered blockquote beats with blank lines between them
+    assert "> **[1]**" in formatted
+    assert "> **[2]**" in formatted
+    assert "\n\n" in formatted
+    # Character names A, B, C, D are bolded without corrupting GTA-AE or SA-MP
+    assert "**A**" in formatted
+    assert "**B**" in formatted
+    assert "**C**" in formatted
+    assert "**D**" in formatted
+    assert "GTA-AE" in formatted
+    assert "SA-MP" in formatted
+    assert "GTA-**A****E**" not in formatted
+
