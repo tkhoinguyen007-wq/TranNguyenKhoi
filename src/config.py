@@ -36,6 +36,10 @@ class BotConfig:
     exam_channel_id: int | None = 1587169679833698396
     exam_category_id: int | None = 1587539500362367106
     exam_category_name: str = "PHÒNG MÔ PHỔNG"
+    ticket_interview_category_id: int | None = 911806670483624017
+    ticket_interview_category_name: str = "Khu Vực Phỏng Vấn"
+    ticket_complaint_category_id: int | None = 989166041739452447
+    ticket_complaint_category_name: str = "Member"
     staff_roster_channel_id: int | None = 911559626942742528
     rename_channel_id: int | None = 1094841576049619024
     resign_channel_id: int | None = 867968143207837727
@@ -230,6 +234,37 @@ class BotConfig:
             os.getenv("EXAM_CATEGORY_NAME", "PHÒNG MÔ PHỔNG").strip() or "PHÒNG MÔ PHỔNG"
         )
 
+        raw_interview_category = os.getenv(
+            "TICKET_INTERVIEW_CATEGORY_ID", "911806670483624017"
+        ).strip()
+        ticket_interview_category_id: int | None = None
+        if raw_interview_category and raw_interview_category.lower() not in ("none", "off", "0"):
+            try:
+                ticket_interview_category_id = int(raw_interview_category)
+            except ValueError as exc:
+                raise ValueError(
+                    "TICKET_INTERVIEW_CATEGORY_ID must be a numeric Discord category ID."
+                ) from exc
+        ticket_interview_category_name = (
+            os.getenv("TICKET_INTERVIEW_CATEGORY_NAME", "Khu Vực Phỏng Vấn").strip()
+            or "Khu Vực Phỏng Vấn"
+        )
+
+        raw_complaint_category = os.getenv(
+            "TICKET_COMPLAINT_CATEGORY_ID", "989166041739452447"
+        ).strip()
+        ticket_complaint_category_id: int | None = None
+        if raw_complaint_category and raw_complaint_category.lower() not in ("none", "off", "0"):
+            try:
+                ticket_complaint_category_id = int(raw_complaint_category)
+            except ValueError as exc:
+                raise ValueError(
+                    "TICKET_COMPLAINT_CATEGORY_ID must be a numeric Discord category ID."
+                ) from exc
+        ticket_complaint_category_name = (
+            os.getenv("TICKET_COMPLAINT_CATEGORY_NAME", "Member").strip() or "Member"
+        )
+
         raw_staff_roster_channel = os.getenv("STAFF_ROSTER_CHANNEL_ID", "911559626942742528").strip()
         staff_roster_channel_id: int | None = None
         if raw_staff_roster_channel and raw_staff_roster_channel.lower() not in ("none", "off", "0"):
@@ -306,6 +341,10 @@ class BotConfig:
             exam_channel_id=exam_channel_id,
             exam_category_id=exam_category_id,
             exam_category_name=exam_category_name,
+            ticket_interview_category_id=ticket_interview_category_id,
+            ticket_interview_category_name=ticket_interview_category_name,
+            ticket_complaint_category_id=ticket_complaint_category_id,
+            ticket_complaint_category_name=ticket_complaint_category_name,
             staff_roster_channel_id=staff_roster_channel_id,
             rename_channel_id=rename_channel_id,
             resign_channel_id=resign_channel_id,

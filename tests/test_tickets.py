@@ -168,8 +168,9 @@ async def test_create_voice_interview_mic_enforces_phobien_role_and_5min_cooldow
     resp_denied.send_message.assert_awaited_once()
     assert "Phổ biến - STAFF" in resp_denied.send_message.call_args.args[0]
 
-    # 2. User WITH "Phổ biến - STAFF" creates a private VoiceChannel named "Phỏng vấn <creator>"
+    # 2. User WITH "Phổ biến - STAFF" creates a private VoiceChannel named "Phỏng vấn <creator>" in Khu Vực Phỏng Vấn
     phobien_role = _make_role(10, "Phổ biến - STAFF")
+    helper_role = _make_role(11, "Helper - STAFF")
     candidate = _FakeMember(
         1002, "PBUser", display_name="Tran_Nguyen_Khoi", roles=[phobien_role, member_role]
     )
@@ -177,21 +178,33 @@ async def test_create_voice_interview_mic_enforces_phobien_role_and_5min_cooldow
         id=777002,
         name="Phỏng vấn Tran_Nguyen_Khoi",
         type=discord.ChannelType.voice,
-        category_id=bot.config.exam_category_id,
+        category_id=bot.config.ticket_interview_category_id,
         mention="<#777002>",
         send=AsyncMock(),
         delete=AsyncMock(),
     )
-    target_cat = SimpleNamespace(id=bot.config.exam_category_id, name="PHÒNG MÔ PHỔNG")
+    created_text = SimpleNamespace(
+        id=777003,
+        mention="<#777003>",
+        send=AsyncMock(),
+        delete=AsyncMock(),
+    )
+    cat_interview = SimpleNamespace(
+        id=bot.config.ticket_interview_category_id, name="📩 𝗞𝗵𝘂 𝗩𝘂̛̣𝗰 𝗣𝗵𝗼̉𝗻𝗴 𝗩𝗮̂́𝗻"
+    )
+    cat_exam = SimpleNamespace(id=bot.config.exam_category_id, name="PHÒNG MÔ PHỔNG")
+    cat_member = SimpleNamespace(
+        id=bot.config.ticket_complaint_category_id, name="🌐 𝗠𝗲𝗺𝗯𝗲𝗿 | 𝗚𝗧𝗔-𝗔𝗘.𝗖𝗢𝗠"
+    )
     default_role = _make_role(0, "@everyone", is_default=True)
     md_role = _make_role(3, "Manager Department")
     guild = SimpleNamespace(
         default_role=default_role,
         me=_FakeMember(999, "Bot"),
-        roles=[default_role, member_role, phobien_role, md_role],
-        categories=[target_cat],
+        roles=[default_role, member_role, helper_role, phobien_role, md_role],
+        categories=[cat_interview, cat_exam, cat_member],
         create_voice_channel=AsyncMock(return_value=created_vc),
-        create_text_channel=AsyncMock(),
+        create_text_channel=AsyncMock(return_value=created_text),
     )
     resp_ok = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
     followup_ok = SimpleNamespace(send=AsyncMock())
@@ -208,10 +221,37 @@ async def test_create_voice_interview_mic_enforces_phobien_role_and_5min_cooldow
     guild.create_text_channel.assert_not_awaited()
     call_kwargs = guild.create_voice_channel.call_args.kwargs
     assert call_kwargs["name"] == "Phỏng vấn Tran_Nguyen_Khoi"
-    assert call_kwargs["category"] is target_cat
+    assert call_kwargs["category"] is cat_interview
     assert call_kwargs["overwrites"][default_role].connect is False
     assert call_kwargs["overwrites"][candidate].connect is True
     assert call_kwargs["overwrites"][md_role].connect is True
+
+    # Verify Phòng thi goes into PHÒNG MÔ PHỔNG and Phòng khiếu nại riêng goes into Member category
+    helper_user = _FakeMember(1003, "HelperUser", display_name="Helper_One", roles=[helper_role])
+    await bot.ticket_manager.create_ticket_room(
+        SimpleNamespace(
+            user=helper_user,
+            guild=guild,
+            channel=SimpleNamespace(category=None),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        ),  # type: ignore[arg-type]
+        "thi",
+    )
+    assert guild.create_text_channel.call_args.kwargs["category"] is cat_exam
+
+    complaint_user = _FakeMember(1004, "CompUser", display_name="Member_Two", roles=[member_role])
+    await bot.ticket_manager.create_ticket_room(
+        SimpleNamespace(
+            user=complaint_user,
+            guild=guild,
+            channel=SimpleNamespace(category=None),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        ),  # type: ignore[arg-type]
+        "khieu_nai",
+    )
+    assert guild.create_text_channel.call_args.kwargs["category"] is cat_member
 
     # Welcome message with cancel button posted into voice channel's built-in text chat
     created_vc.send.assert_awaited_once()
@@ -247,13 +287,15 @@ async def test_create_voice_interview_mic_enforces_phobien_role_and_5min_cooldow
 async def test_cancel_button_works_in_both_text_and_voice_chat_with_confirmation(tmp_path) -> None:
     bot = DiscordGeminiBot(_make_config(tmp_path))
 
-    # Restart-safe voice mic channel (no in-memory meta, owner parsed from control embed footer)
+    # Restart-safe voice mic channel in Khu Vực Phỏng Vấn (no in-memory meta, owner parsed from control embed footer)
     vc_channel = SimpleNamespace(
         id=888002,
         name="Phỏng vấn Member_One",
         type=discord.ChannelType.voice,
-        category_id=bot.config.exam_category_id,
-        category=SimpleNamespace(id=bot.config.exam_category_id, name="PHÒNG MÔ PHỔNG"),
+        category_id=bot.config.ticket_interview_category_id,
+        category=SimpleNamespace(
+            id=bot.config.ticket_interview_category_id, name="📩 𝗞𝗵𝘂 𝗩𝘂̛̣𝗰 𝗣𝗵𝗼̉𝗻𝗴 𝗩𝗮̂́𝗻"
+        ),
         delete=AsyncMock(),
     )
     control_msg = SimpleNamespace(
@@ -263,8 +305,18 @@ async def test_cancel_button_works_in_both_text_and_voice_chat_with_confirmation
             )
         ]
     )
-    assert is_voice_ticket_channel(vc_channel, exam_category_id=bot.config.exam_category_id) is True
-    assert is_ticket_channel(vc_channel, exam_category_id=bot.config.exam_category_id) is True
+    assert (
+        is_voice_ticket_channel(
+            vc_channel, allowed_category_ids=(bot.config.ticket_interview_category_id,)
+        )
+        is True
+    )
+    assert (
+        is_ticket_channel(
+            vc_channel, allowed_category_ids=(bot.config.ticket_interview_category_id,)
+        )
+        is True
+    )
     assert extract_ticket_owner_id(vc_channel, message=control_msg) == 1001
 
     # Outsider cannot cancel
@@ -307,7 +359,7 @@ async def test_cancel_button_works_in_both_text_and_voice_chat_with_confirmation
 async def test_idle_text_and_voice_tickets_auto_delete_after_15_minutes(tmp_path) -> None:
     bot = DiscordGeminiBot(_make_config(tmp_path))
     now_ts = 1_800_000_000
-    cat_id = bot.config.exam_category_id
+    cat_id = bot.config.ticket_interview_category_id
 
     async def _empty_history(limit: int = 25):
         yield SimpleNamespace(author=SimpleNamespace(bot=True))

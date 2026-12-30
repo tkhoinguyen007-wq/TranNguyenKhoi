@@ -149,6 +149,8 @@ def _strip_accents_lower(text: str) -> str:
 def is_voice_ticket_channel(
     channel: Any,
     *,
+    allowed_category_ids: tuple[int | None, ...] = (),
+    allowed_category_names: tuple[str, ...] = ("Khu Vực Phỏng Vấn", "PHÒNG MÔ PHỔNG"),
     exam_category_id: int | None = None,
     exam_category_name: str = "PHÒNG MÔ PHỔNG",
     tracked_ids: set[int] | None = None,
@@ -167,18 +169,23 @@ def is_voice_ticket_channel(
         return False
     cat = getattr(channel, "category", None)
     cat_id = getattr(channel, "category_id", None) or getattr(cat, "id", None)
-    if exam_category_id is not None and cat_id == exam_category_id:
+    valid_ids = {cid for cid in (*allowed_category_ids, exam_category_id) if cid is not None}
+    if valid_ids and cat_id in valid_ids:
         return True
-    cat_name = unicodedata.normalize("NFKC", (getattr(cat, "name", "") or "")).strip().lower()
-    target_name = unicodedata.normalize("NFKC", (exam_category_name or "")).strip().lower()
-    if target_name and cat_name and (cat_name == target_name or target_name in cat_name):
-        return True
+    cat_name = _strip_accents_lower(unicodedata.normalize("NFKC", (getattr(cat, "name", "") or "")))
+    if cat_name:
+        for candidate in (*allowed_category_names, exam_category_name):
+            cand_norm = _strip_accents_lower(unicodedata.normalize("NFKC", candidate or ""))
+            if cand_norm and (cat_name == cand_norm or cand_norm in cat_name):
+                return True
     return False
 
 
 def is_ticket_channel(
     channel: Any,
     *,
+    allowed_category_ids: tuple[int | None, ...] = (),
+    allowed_category_names: tuple[str, ...] = ("Khu Vực Phỏng Vấn", "PHÒNG MÔ PHỔNG"),
     exam_category_id: int | None = None,
     exam_category_name: str = "PHÒNG MÔ PHỔNG",
     tracked_voice_ids: set[int] | None = None,
@@ -191,6 +198,8 @@ def is_ticket_channel(
         return True
     return is_voice_ticket_channel(
         channel,
+        allowed_category_ids=allowed_category_ids,
+        allowed_category_names=allowed_category_names,
         exam_category_id=exam_category_id,
         exam_category_name=exam_category_name,
         tracked_ids=tracked_voice_ids,
@@ -392,9 +401,32 @@ class TicketManager:
     def _is_known_voice_ticket(self, channel: Any) -> bool:
         return is_voice_ticket_channel(
             channel,
-            exam_category_id=self.bot.config.exam_category_id,
-            exam_category_name=self.bot.config.exam_category_name,
+            allowed_category_ids=(
+                self.bot.config.ticket_interview_category_id,
+                self.bot.config.exam_category_id,
+            ),
+            allowed_category_names=(
+                self.bot.config.ticket_interview_category_name,
+                self.bot.config.exam_category_name,
+            ),
             tracked_ids=set(self._voice_tickets.keys()),
+        )
+
+    def _category_target_for_type(self, type_key: str) -> tuple[int | None, str]:
+        """Return ``(category_id, category_name)`` configured for each `/tickets` room type."""
+        if type_key == "phong_van":
+            return (
+                self.bot.config.ticket_interview_category_id,
+                self.bot.config.ticket_interview_category_name,
+            )
+        if type_key == "khieu_nai":
+            return (
+                self.bot.config.ticket_complaint_category_id,
+                self.bot.config.ticket_complaint_category_name,
+            )
+        return (
+            self.bot.config.exam_category_id,
+            self.bot.config.exam_category_name,
         )
 
     def record_room_message(self, message: discord.Message) -> bool:
@@ -638,12 +670,9 @@ class TicketManager:
             room_name = format_ticket_channel_name(
                 creator_label, spec.key, fallback_id=interaction.user.id
             )
+            target_cat_id, target_cat_name = self._category_target_for_type(spec.key)
             target_category = (
-                resolve_exam_category(
-                    guild,
-                    self.bot.config.exam_category_id,
-                    self.bot.config.exam_category_name,
-                )
+                resolve_exam_category(guild, target_cat_id, target_cat_name)
                 or getattr(channel, "category", None)
             )
             created_unix = int(time.time())
@@ -678,7 +707,7 @@ class TicketManager:
             except (discord.Forbidden, discord.HTTPException):
                 logger.exception("Failed to create private ticket channel for user %s", interaction.user.id)
                 await interaction.followup.send(
-                    "Bot chưa đủ quyền tạo phòng/kênh thoại tại danh mục **PHÒNG MÔ PHỔNG**. "
+                    f"Bot chưa đủ quyền tạo phòng/kênh thoại tại danh mục **{target_cat_name}**. "
                     "Hãy kiểm tra quyền **Manage Channels** của bot rồi thử lại nhé.",
                     ephemeral=True,
                 )
@@ -867,8 +896,14 @@ class TicketRoomControlView(discord.ui.View):
         channel = interaction.channel
         valid_room = is_ticket_channel(
             channel,
-            exam_category_id=self.bot.config.exam_category_id,
-            exam_category_name=self.bot.config.exam_category_name,
+            allowed_category_ids=(
+                self.bot.config.ticket_interview_category_id,
+                self.bot.config.exam_category_id,
+            ),
+            allowed_category_names=(
+                self.bot.config.ticket_interview_category_name,
+                self.bot.config.exam_category_name,
+            ),
             tracked_voice_ids=set(self.bot.ticket_manager._voice_tickets.keys()),
         )
         if channel is None or not valid_room:
