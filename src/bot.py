@@ -1969,16 +1969,15 @@ class DiscordGeminiBot(commands.Bot):
 
         @self.tree.command(
             name="tickets",
-            description="Mở MENU TẠO PHÒNG (Mic phỏng vấn / Phòng thi / Khiếu nại riêng)",
+            description="Mở MENU TẠO PHÒNG (chỉ mình bạn thấy)",
         )
         async def tickets_command(interaction: discord.Interaction) -> None:
             menu_text = format_ticket_menu_text()
             view = TicketPanelView(self)
-            is_mgr = self.is_api_manager(interaction.user)
             await interaction.response.send_message(
                 content=menu_text,
                 view=view,
-                ephemeral=not is_mgr,
+                ephemeral=True,
             )
 
         @self.tree.command(
