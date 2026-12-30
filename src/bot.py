@@ -45,6 +45,11 @@ from src.event_views import (
     _sync_proof_log_messages,
     _update_log_message,
 )
+from src.exam_grader import (
+    MAX_SCAN_MESSAGES_DEFAULT,
+    format_channel_grading_embeds,
+    grade_channel_conversation,
+)
 from src.exam_manager import (
     CloseExamChannelView,
     ExamIngameNameModal,
@@ -1979,6 +1984,77 @@ class DiscordGeminiBot(commands.Bot):
                 view=view,
                 ephemeral=True,
             )
+
+        @self.tree.command(
+            name="chamdiem",
+            description="Quét toàn bộ đoạn chat của kênh và chấm điểm chi tiết từng phần & từng câu hỏi",
+        )
+        @app_commands.describe(
+            che_do="Thang điểm bài thi (mặc định tự nhận diện theo đề trong kênh)",
+            thi_sinh="Chỉ định rõ thí sinh (tùy chọn, bỏ trống để bot tự nhận diện)",
+            so_tin_nhan="Số tin nhắn tối đa cần quét trong kênh (10 - 500, mặc định 200)",
+        )
+        @app_commands.choices(
+            che_do=[
+                app_commands.Choice(name="Tự động nhận diện (mặc định)", value="auto"),
+                app_commands.Choice(name="Bài thi Support (10đ)", value="support"),
+                app_commands.Choice(name="Bài thi Advisors (10đ)", value="advisors"),
+                app_commands.Choice(name="Bài thi Manager Department - M.D", value="md"),
+            ]
+        )
+        async def chamdiem_command(
+            interaction: discord.Interaction,
+            che_do: app_commands.Choice[str] | None = None,
+            thi_sinh: discord.Member | None = None,
+            so_tin_nhan: app_commands.Range[int, 10, 500] = MAX_SCAN_MESSAGES_DEFAULT,
+        ) -> None:
+            if not self.is_api_manager(interaction.user):
+                await interaction.response.send_message(
+                    "Bạn không có quyền sử dụng `/chamdiem` (chỉ dành cho Quản lí / Manager Department / Ban lãnh đạo).",
+                    ephemeral=True,
+                )
+                return
+
+            channel = interaction.channel
+            if channel is None or not hasattr(channel, "history"):
+                await interaction.response.send_message(
+                    "Lệnh `/chamdiem` chỉ dùng được trong kênh văn bản, phòng thi hoặc khung chat của kênh thoại.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(thinking=True)
+            mode_val = che_do.value if che_do is not None else "auto"
+            try:
+                result = await grade_channel_conversation(
+                    self,
+                    channel,
+                    requested_mode=mode_val,
+                    candidate=thi_sinh,
+                    message_limit=so_tin_nhan,
+                )
+                embeds = format_channel_grading_embeds(result)
+                await interaction.followup.send(embed=embeds[0])
+                for extra_embed in embeds[1:]:
+                    await interaction.followup.send(embed=extra_embed)
+            except ValueError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+            except GeminiNotConfiguredError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+            except discord.Forbidden:
+                await interaction.followup.send(
+                    "Bot thiếu quyền **Read Message History** (Đọc lịch sử tin nhắn) tại kênh này nên không thể quét để chấm điểm.",
+                    ephemeral=True,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to grade channel %s via /chamdiem",
+                    getattr(channel, "id", "?"),
+                )
+                await interaction.followup.send(
+                    "Không thể chấm điểm đoạn chat lúc này (AI gặp lỗi kết nối hoặc dữ liệu trả về chưa hợp lệ). Vui lòng thử lại sau vài giây.",
+                    ephemeral=True,
+                )
 
         @self.tree.command(
             name="clear",
