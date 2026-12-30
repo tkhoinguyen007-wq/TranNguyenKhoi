@@ -72,6 +72,12 @@ from src.knowledge import (
     parse_command_lines,
 )
 from src.samp_rules import GTA_AE_COMMANDS, GtaAeCommand
+from src.ticket_manager import (
+    TicketManager,
+    TicketPanelView,
+    TicketRoomControlView,
+    format_ticket_menu_text,
+)
 from src.utils import split_message
 
 
@@ -556,6 +562,7 @@ class DiscordGeminiBot(commands.Bot):
             usage_tracker=self.api_usage_tracker,
         )
         self.exam_manager = ExamManager(self)
+        self.ticket_manager = TicketManager(self)
         self._commands_registered = False
         self._guild_commands_synced = False
         self._channel_backfilled = False
@@ -653,6 +660,8 @@ class DiscordGeminiBot(commands.Bot):
         self.add_view(EventPanelView(self))
         self.add_view(ExamPanelView(self))
         self.add_view(CloseExamChannelView(self))
+        self.add_view(TicketPanelView(self))
+        self.add_view(TicketRoomControlView(self))
         self.add_dynamic_items(DynamicEventButton)
 
         if not self._commands_registered:
@@ -724,6 +733,7 @@ class DiscordGeminiBot(commands.Bot):
             await self._sync_staff_identities()
 
         self.exam_manager.start_cleanup_loop()
+        self.ticket_manager.start_cleanup_loop()
 
     async def _sync_staff_identities(
         self, rename_limit: int = 80, resign_limit: int = 100
@@ -1531,6 +1541,9 @@ class DiscordGeminiBot(commands.Bot):
         if self.exam_manager.record_thread_message(message):
             return
 
+        # Record human chat activity inside /tickets rooms so active rooms won't auto-delete after 15m
+        self.ticket_manager.record_room_message(message)
+
         if not getattr(message.author, "bot", False):
             raw_cmd = (message.content or "").strip().lower()
             if raw_cmd in ("/api", "!api"):
@@ -1943,6 +1956,20 @@ class DiscordGeminiBot(commands.Bot):
                 content=panel_text,
                 view=view,
                 ephemeral=True,
+            )
+
+        @self.tree.command(
+            name="tickets",
+            description="Mở MENU TẠO PHÒNG (Phỏng vấn / Phòng thi / Khiếu nại riêng)",
+        )
+        async def tickets_command(interaction: discord.Interaction) -> None:
+            menu_text = format_ticket_menu_text()
+            view = TicketPanelView(self)
+            is_mgr = self.is_api_manager(interaction.user)
+            await interaction.response.send_message(
+                content=menu_text,
+                view=view,
+                ephemeral=not is_mgr,
             )
 
         @self.tree.command(
